@@ -43,6 +43,8 @@ const MANIFEST_REL = 'assets/manifest.json';
  * `.webp`，但以後真的進了 png 素材圖，還是要照樣加雜湊防快取，不能因為一張圖示就整類放行。
  */
 const FAVICON_REL = 'favicon.png';
+/** 貼連結時的分享預覽圖（2026-12-22）：`index.html` 的 og:image 寫死完整網址，改名就抓不到，理由同上 */
+const OG_REL = 'og.jpg';
 
 /**
  * 配音查表（2026-09-28，`src/ui/voice.ts`）。裡面的音檔路徑**直接在這份改寫成帶雜湊的名字**，
@@ -144,7 +146,7 @@ export function assetHash(): Plugin {
         const name = rel.slice(rel.lastIndexOf('/') + 1);
         if (name.startsWith('.')) continue;                 // `.nojekyll` 這一類不能改名
         if (rel === MANIFEST_REL) continue;                 // 入口，見檔頭第 2 條
-        if (rel === FAVICON_REL) continue;                  // index.html 寫死網址，見上面 FAVICON_REL 的說明
+        if (rel === FAVICON_REL || rel === OG_REL) continue; // index.html 寫死網址，見上面 FAVICON_REL 的說明
         if (emitted.has(rel)) continue;                     // Vite 自己的產物，見檔頭第 3 條
         const ext = extname(name);
         if (ext === '' || SKIP_EXT.has(ext.toLowerCase())) continue;
