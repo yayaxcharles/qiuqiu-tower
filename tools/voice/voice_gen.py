@@ -3,7 +3,7 @@ r"""球球大冒險配音：一個聲音（群組）的台詞併成一次 Gemini
 
 改寫自 E:\AI\voice-clone-v2\audio_gemini.py（原檔不動）：同一個模型、同一種讀金鑰方式、同一套卡住限時；
 差別是用內建聲音＋風格提示（speech_metadata style），而且每一次真的送出的請求都記在 tools/voice/requests_log.json
-（只記時間、群組、字數、結果，不記金鑰），總數到 CAP（50）次就拒絕再送（以程式裡的 CAP 為準）。
+（只記時間、群組、字數、結果，不記金鑰），總數到 CAP（80）次就拒絕再送（以程式裡的 CAP 為準）。
 撞牆規則（手冊〈06_影音工廠\聲音複製配音.md〉第 5 節）：等 5 分鐘只再試同一個請求一次，又撞就停下來等使用者說可以；
 不探測額度；403、每日額度、預付額度用完連重試都不做。
 
@@ -22,7 +22,7 @@ SCRIPT = PROJ / "tools" / "voice" / "script.json"
 LOG = PROJ / "tools" / "voice" / "requests_log.json"
 WORK = PROJ / "vids" / "_audio" / "voice_work"
 MODEL = "gemini-3.8-flash-tts"
-CAP = 50  # 爪破魔塔：主線＋吐槽約 33 次＋試聽 8 次（2026-09-28 使用者同意）
+CAP = 80  # 爪破魔塔：主線＋吐槽約 33 次＋試聽 8 次（2026-09-28 使用者同意 50）；地獄配音（2026-10-24 使用者同意提高到 80）
 
 p = argparse.ArgumentParser()
 p.add_argument("--group", required=True)

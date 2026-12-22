@@ -11,6 +11,7 @@ import { potionById, potions } from '../content/potions';
 import { isMiasma, MIASMA_PURE, ownsRelic, relicById, relics } from '../content/relics';
 import { GUEST_KEEPERS, KEEPERS } from '../content/keepers';
 import { applyCarriedEffects, flushAllyRelics, startCombat, startJoinedSeat } from './combat';
+import { returnAllStolen } from './hell';
 import { FLOORS, generateMap, nextChoices, nodeById } from './map';
 import { rollQmark } from './qmark';
 import { Rng, seedFromString } from './rng';
@@ -28,7 +29,9 @@ export const ACT_NAMES = ['塔下', '塔中', '塔頂'] as const;
  * 固定守在第三關；前兩關從其餘塔主隨機。第二關還沒有專屬關主（立繪要另外生），
  * 骨架先跟第一關共用同一池。
  */
-export function bossPoolForAct(act: number): string[] {
+export function bossPoolForAct(act: number, hell = false): string[] {
+  // 難度 6「地獄」：每關一個專屬關主（第三關是魔源，四階段由後面的工作補上）
+  if (hell) return [act >= 3 ? 'hell_source' : act === 2 ? 'hell_hoarder_toad' : 'hell_hourglass_shogun'];
   // 塔下五選一（貓又／鐵爪／橘皮大王／蛙大名／犰狳王）、
   // 塔中五選一（奶牛貓／狸大人／波斯大小姐／沉睡的龍貓／詛咒老住持）、塔頂固定師父。
   // 新關主的立繪還在生圖中：資料先接好，圖裝進資產包才會推上線（沒圖就是灰剪影，不會報錯）。
@@ -66,7 +69,7 @@ export function newRun(seed: string, difficulty = 1, hero: Hero = 'ninja', playe
       deck: [], relics: [], potions: [], removeCost: 75,
     }],
     floor: 0,
-    map: generateMap(rng, { act: 1, bossIds: bossPoolForAct(1), eliteMul: mods.eliteMul, flags: {}, difficulty: level, hero: players > 1 ? null : hero }), currentNode: null, trail: [],
+    map: generateMap(rng, { act: 1, bossIds: bossPoolForAct(1, mods.hellMode), eliteMul: mods.eliteMul, flags: {}, difficulty: level, hero: players > 1 ? null : hero, hell: mods.hellMode }), currentNode: null, trail: [],
     nextUid: 1, stats: { kills: 0, turns: 0, cardsPlayed: 0 }, status: 'playing',
     flags: {},
   };
@@ -236,7 +239,9 @@ export function beginCombat(run: RunState, encounterId?: string): CombatState {
     // 跨戰鬥的秘寶計數（木人樁，2026-09-23 第二批）抄一份進戰鬥，打完 `finishCombat` 寫回
     ...(me(run).counters ? { counters: me(run).counters } : {}),
     // 幾個人決定魔物的血量倍率（只放大血量，傷害不動——見 `coopscale.ts`）
-    players: run.players.length, down: down0 });
+    players: run.players.length, down: down0,
+    // 難度 6「地獄」：機制只看所在關數（紫霧等），一般難度不帶這一項
+    ...(m.hellMode ? { hell: { act: Math.min(3, Math.max(1, run.act)) as 1 | 2 | 3 } } : {}) });
   /*
    * 第二位之後的玩家（連線版 2026-09-11）。
    *
@@ -423,6 +428,7 @@ export function applyBossPrefix(run: RunState, cs: CombatState): void {
 
 export function finishCombat(run: RunState, cs: CombatState, bonusFish = 0): CombatRewards | null {
   if (cs.phase === 'player') throw new Error('戰鬥尚未結束');
+  returnAllStolen(cs);   // 地獄第二關：不管怎麼收尾，偷來的牌先還回原主的牌堆（可重複呼叫）
   run.stats.turns += cs.turn;
   run.stats.cardsPlayed += cs.cardsPlayed;
   /*
@@ -526,6 +532,7 @@ export function finishCombat(run: RunState, cs: CombatState, bonusFish = 0): Com
     + (mod?.extraCard ? 1 : 0);
   const exclude = excludeFor(0);
   const extraChoices = extraChoicesFor(0);
+  const hell = runMods(run).hellMode;   // 地獄：四選一＋保底兩張攻擊牌（`rollRewards`）
   const upgradeChance = upgradeChanceFor(run);   // 戰鬥獎勵開出升級牌的機率（數字見 upgradeChanceFor）
   /*
    * 戰利品**開一份、兩個人共用**（牌照使用者規則三各挑一張，見 `takeCardReward`）。
@@ -535,7 +542,7 @@ export function finishCombat(run: RunState, cs: CombatState, bonusFish = 0): Com
    */
   // `heroes`／`hero` 是秘寶職業鎖（`RelicDef.notFor`）用的；2026-09-14 深夜起沒有任何秘寶上鎖，這幾條路目前沒有測試守得到，
   // 哪天再鎖秘寶，先從 2e326a6／9f0ea98 把五個入口的濾網測試撿回來
-  const r = rollRewards(runRng(run), kind, me(run).relics, winGold, late, { exclude, rareBonus: (me(run).rarePity ?? 0) * 4, extraChoices, upgradeChance, hero: heroOf(me(run)), heroes: heroesIn(run), players: run.players.length,
+  const r = rollRewards(runRng(run), kind, me(run).relics, winGold, late, { exclude, rareBonus: (me(run).rarePity ?? 0) * 4, extraChoices, upgradeChance, hero: heroOf(me(run)), heroes: heroesIn(run), players: run.players.length, ...(hell ? { hell } : {}),
     ...(run.players.length > 1 ? { ownedPerSeat: run.players.map((p) => p.relics) } : {}) });
   /*
    * **兩個人時每個人再各抽一份三選一**（2026-09-13 使用者要求）。
@@ -556,7 +563,7 @@ export function finishCombat(run: RunState, cs: CombatState, bonusFish = 0): Com
       const mine = rollRewards(runRng(run), kind, run.players[i]!.relics, winGold, late, {
         exclude: excludeFor(i), rareBonus: (run.players[i]!.rarePity ?? 0) * 4,
         extraChoices: extraChoicesFor(i), upgradeChance,
-        hero: heroOf(me(run, i)), heroes: heroesIn(run), players: run.players.length,
+        hero: heroOf(me(run, i)), heroes: heroesIn(run), players: run.players.length, ...(hell ? { hell } : {}),
       });
       per.push(mine.cards);
       upPer.push(mine.upgradedCard);
@@ -641,7 +648,8 @@ export function advanceAct(run: RunState): void {
     run.flags[`sequel:${swap ?? e.id}`] = true;
   }
   // 連線局（兩位以上）傳 null＝不排職業獨占的事件，理由見 `MapOpts.hero`
-  run.map = generateMap(runRng(run), { act: run.act, bossIds: bossPoolForAct(run.act), eliteMul: runMods(run).eliteMul, flags: run.flags, difficulty: run.difficulty ?? 1, hero: run.players.length > 1 ? null : heroOf(me(run)) });
+  const hell = runMods(run).hellMode;
+  run.map = generateMap(runRng(run), { act: run.act, bossIds: bossPoolForAct(run.act, hell), eliteMul: runMods(run).eliteMul, flags: run.flags, difficulty: run.difficulty ?? 1, hero: run.players.length > 1 ? null : heroOf(me(run)), hell });
   assignKeepers(run);   // 罐頭鋪誰顧店（2026-09-23 第三批 新J）
   placeRareEvent(run);   // 稀有事件（2026-09-23 第三批），同 `newRun`
   run.currentNode = null;
@@ -1823,8 +1831,9 @@ export function placeRareEvent(run: RunState): string | null {
 
 /** 大魔物池隨機一組（睡著的大魔物，新M）：這一格的分支亂數，兩個座位各跑一次效果也抽到同一組（不然兩台打不同的架） */
 function eventElite(run: RunState): string {
-  const pool = encountersOfPool('大魔物', run.act);
-  const list = pool.length ? pool : encountersOfPool('大魔物', 2);   // 萬一這一關的池是空的，照 `map.ts` 退回塔中那池
+  const hell = runMods(run).hellMode;   // 難度 6：睡著的大魔物也從地獄大魔物池抽（問號格的戰鬥）
+  const pool = encountersOfPool('大魔物', run.act, hell);
+  const list = pool.length ? pool : encountersOfPool('大魔物', 2, hell);   // 萬一這一關的池是空的，照 `map.ts` 退回塔中那池
   return branch(run, 'elite', run.act, run.currentNode ?? '-').pick(list).id;
 }
 

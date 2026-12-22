@@ -1,6 +1,7 @@
 import type { Rng, RngState } from './rng';
 // 角色清單只有 `hero.ts` 那一份（2026-09-23 health H-2 第 1 塊：這裡原本手寫五份聯集）。只借型別，執行時不互相載入
 import type { Hero } from './hero';
+import type { HellState } from './hell';
 
 // ===== 牌 =====
 export type CardType = 'attack' | 'skill' | 'power';
@@ -584,13 +585,19 @@ export type EnemyEffect =
   | { kind: 'blockAllies'; amount: number }
   /** 塞牌：把 n 張雜牌塞進球球的棄牌堆，或洗進抽牌堆的隨機位置 */
   | { kind: 'giveCard'; cardId: string; n: number; to: 'discard' | 'draw' }
+  /** 地獄第二關：從這一招瞄準的那位手牌隨機順走 n 張，藏在這隻身上，牠倒下、離場或戰鬥結束時還回去（見 engine/hell.ts） */
+  | { kind: 'stealCard'; n: number }
+  /** 地獄第二關：封住下一個玩家回合的攻擊牌或技能牌（能力牌不封；連線兩位一起封，見 engine/hell.ts） */
+  | { kind: 'sealType'; type: 'attack' | 'skill' }
   | { kind: 'nothing' };
 export interface EnemyMove {
   intent: Intent; label: string; effects: EnemyEffect[];
   /** 照著學的招（鏡中球球）：這一招是從球球牌組抄來的哪幾張牌（含升級旗標，亮牌面才會畫對版本），見 engine/mimic.ts */
-  learned?: { cardId: string; upgraded: boolean }[];
+  learned?: { cardId: string; upgraded: boolean; hero?: Hero }[];   // hero＝出牌那一位：只有連線的魔源真身會帶（兩位的牌都學），沒帶＝座位 0
 }
 export type EnemyPool = '弱' | '中' | '強' | '大魔物' | '塔主' | '召喚';
+/** 地獄關主某個形態額外開的機制（跟所在關數給的取聯集，見 engine/hell.ts 的 `mechActive`）：快＝紫霧、亂＝偷牌封牌、狡猾＝看穿 */
+export type HellMech = 'miasma' | 'chaos' | 'cunning';
 export interface EnemyPhase {
   /** 門檻式變身：血打到 ≤ 此值就進這個階段（貓又、橘皮大王用）。跟 hpBar 二選一。 */
   hpBelow?: number;
@@ -611,6 +618,21 @@ export interface EnemyPhase {
    * 讓爪力、貓步堆不到無限（使用者 2026-09-02 的設計）。紀錄寫「<名字>震散了你 N 點爪力、N 點貓步」。
    */
   drainPlayerPerTurn?: Partial<Record<StatusName, number>>;
+  /** 地獄關主：這個形態額外開的機制（只有魔源用；一般難度的資料沒有這欄，引擎的每一處讀取都先看 `cs.hell`） */
+  hellMech?: HellMech[];
+  /** 這個形態每一動都照抄玩家上一回合打出的牌（鏡中球球那套，見 engine/mimic.ts）；跟 `EnemyDef.learnsPlayerCards` 取「或」 */
+  learnsPlayerCards?: true;
+  /**
+   * 抄牌的那一招另外附帶的「亂」：照牠的回合數輪流接在抄來的效果後面（魔源真身用，三種難一起來）。
+   * 附上去的是偷牌、封牌、塞牌這類效果，不是傷害，所以不改變抄牌的傷害量。
+   */
+  learnRider?: EnemyEffect[][];
+  /** 召喚的最短間隔（牠自己的回合數）；不填＝全域的 `SUMMON_GAP`。魔源千面每三回合召一次用 */
+  summonGap?: number;
+  /** 地獄關主：進這個形態時，每位玩家身上的增益狀態層數打散這個比例（0.5＝減半、無條件捨去；1＝全清）。魔源二、三、四形態用 */
+  dispel?: number;
+  /** 地獄關主：進這個形態就開一個倒數（`turns` 輪），歸零那一輪魔物的下一動換成這一招（`move`，照常吃爪力），放完重新起算。魔源真身的「九尾滅世」 */
+  doom?: { turns: number; move: EnemyMove };
 }
 export interface EnemyDef {
   id: string;
@@ -623,6 +645,8 @@ export interface EnemyDef {
    * （翻法見 engine/mimic.ts；一次抽幾張看遭遇的 learnCards）。moves 只在牌組裡沒半張學得會時當退路。
    */
   learnsPlayerCards?: true;
+  /** 地獄關主第一形態額外開的機制（後面的形態看 `EnemyPhase.hellMech`）。見 engine/hell.ts 的 `mechActive` */
+  hellMech?: HellMech[];
   moves: EnemyMove[];
   line: string;
   /** 開場台詞的其他版本：戰鬥開始時從 line 與 lines 裡挑一句（2026-09-02 使用者：「出場台詞做幾個不同的隨機」） */
@@ -647,6 +671,13 @@ export interface EnemyDef {
    * 正解是先清光僕從。規則照「隱藏機制全部掛牌可見」的原則在畫面上掛牌子。
    */
   guardedByAllies?: boolean;
+  /**
+   * 嘲諷（地獄第三關）：這隻活著、沒逃走、打得到的時候，玩家的**單體攻擊牌**打其他魔物一律改打牠。
+   * 全體、隨機挑目標與忍具不受影響。場上有好幾隻嘲諷的，照魔物順序取第一隻。畫面掛「嘲諷」牌子。
+   */
+  taunt?: true;
+  /** 同伴被打倒時牠自己 +n 爪力（地獄第三關）。畫面掛「同伴倒下暴怒」牌子 */
+  enrageOnAllyDeath?: number;
   /**
    * 照表出招：回傳第 `turn` 回合（1 起算）要出的招；回傳 undefined 就照 pattern 走。
    * `moves` 是當下階段的招式表（進了階段就是階段的表）。
@@ -717,6 +748,8 @@ export interface EncounterDef {
     hpScale?: number; strength?: number }[];
   /** 立繪還沒到齊：地圖抽不到（encountersOfPool 會濾掉）。第三波怪物用；立繪由 tools/make_wave3_monster_jobs.py 的工作檔生（背景腳本在 scratchpad art_wave3.sh），接完圖後把這個旗標拿掉 */
   hidden?: boolean;
+  /** 難度 6「地獄」專屬遭遇（content/enemies-hell.ts）：一般難度的 encountersOfPool 一律濾掉，地獄時只留它們 */
+  hell?: true;
   /**
    * 這場遭遇只在哪幾關出現（不填＝每一關都行）。
    * 三關制的專屬池：第一關的怪標 [1]、塔中標 [2]、塔頂標 [3]。
@@ -962,7 +995,11 @@ export interface RunPlayer {
    * `took`＝點了哪一樣。可選：舊存檔、除錯頁直接開的局沒有這一欄＝不演；有 `offer` 沒 `took`＝還沒選（重新整理回來看到同四張）。
    * `took` 進整局指紋（`net/hash.ts`）。代號與效果見 `content/blessings.ts`、套用見 `engine/blessing.ts`。
    */
-  bless?: { offer: string[]; took?: string };
+  /**
+   * 開局祝福。`atk`＝地獄局開局另送的「三選一攻擊牌」（三張牌 id，`rollBlessings` 摸好）；
+   * `atkTook`＝挑了哪張（`''`＝跳過）。`atk` 有、`atkTook` 還沒有＝這一步還沒做
+   */
+  bless?: { offer: string[]; took?: string; atk?: string[]; atkTook?: string };
   /**
    * 稀有牌保底：連續幾次戰鬥獎勵沒開出稀有牌（每次 +1，開出就歸零）。
    * 每一點讓下一次的稀有權重多 4——連續槓龜的手氣會自己回來。
@@ -996,7 +1033,7 @@ export interface RunState {
   stats: { kills: number; turns: number; cardsPlayed: number };
   /** 第幾關（1＝塔下、2＝塔中、3＝塔頂）。舊存檔沒有這欄，載入時補成 1。 */
   act: number;
-  /** 難度 1～5（見 content/difficulty.ts）。舊存檔沒有這欄，載入時補成 1。 */
+  /** 難度 1～6（6＝地獄，見 content/difficulty.ts）。舊存檔沒有這欄，載入時補成 1。 */
   difficulty?: number;
   status: 'playing' | 'won' | 'lost';
   /** 一次性旗標（看過哪段對話、觸發過哪個事件之類）；舊存檔沒有這欄，載入時補成 {} */
@@ -1273,8 +1310,20 @@ export interface EnemyCombat extends Unit {
   faded?: boolean;
   stolen: number;     // 這隻偷走的小魚乾，擊倒牠時退回
   stolenFrom?: Record<number, number>;   // 從哪個座位偷了多少（退給被偷的人）
+  /**
+   * 地獄第二關的偷牌：這隻藏在身上的牌（`stolen` 已經是小魚乾的數量，所以另取名）。
+   * `seat`＝原主的座位。倒下、逃走、分裂、散去、換階段、戰鬥結束時由 `returnStolen` 還給同一位。
+   */
+  stolenCards?: { seat: number; card: CardInstance }[];
+  /**
+   * 偷牌招式出手時，那一位的手牌早在回合結束時棄光了，沒東西可偷——
+   * 還沒偷到的張數記在這裡，等那一位下一手牌抽好之後再從手牌裡拿（見 `resolveStealPending`）。
+   */
+  stealPending?: { seat: number; n: number }[];
   /** 分裂過了：一場只裂一次（見 EnemyDef.splitInto） */
   split?: boolean;
+  /** 地獄：這隻是誰召來的（召喚者的 enemyId）。目前只有魔源（`hell_source`）會標，牠倒下時召出來的跟著散去（`dissipateSummons`） */
+  summonedBy?: string;
 }
 export interface EffectCtx {
   /**
@@ -1326,6 +1375,8 @@ export interface PendingChoice {
   ctx: EffectCtx;
 }
 export interface CombatState {
+  /** 難度 6「地獄」的戰鬥內狀態（紫霧倒數等，見 hell.ts）。一般難度永遠是 undefined */
+  hell?: HellState;
   /** 難度與遭遇給的血量倍率、出場爪力：召喚出來的也要套（審查 #9） */
   mods?: { hpMul: number; strength: number };
   rng: Rng;                 // 戰鬥不存檔，直接帶亂數物件

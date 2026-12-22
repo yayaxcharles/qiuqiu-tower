@@ -1507,8 +1507,38 @@ export const encounters: EncounterDef[] = [
 
 export const encounterById: Record<string, EncounterDef> = Object.fromEntries(encounters.map((e) => [e.id, e]));
 
-export function encountersOfPool(pool: EnemyPool, act?: number): EncounterDef[] {
-  return encounters.filter((e) => e.pool === pool && !e.hidden && (act === undefined || !e.acts || e.acts.includes(act)));
+/*
+ * 難度 6「地獄」的魔物與遭遇（47 隻、`content/enemies-hell.ts`）另包，不進首載：一般難度永遠用不到。
+ * 載好之後 `registerHell` 接在 `enemies`／`encounters` 最後（順序跟原本靜態展開一樣）並補進兩張索引表；冪等，載兩次不重複。
+ * **地獄局用到任何地獄資料之前一定要先 `await ensureHell()`**（開新局、續玩、連線開局與接回；見 `ui/app.ts`、`ui/screens/lobby.ts`）。
+ * 沒載好就抽地獄遭遇會丟錯，不會安靜地拿到空池。
+ */
+let hellLoaded = false;
+let hellLoading: Promise<void> | null = null;
+export function isHellLoaded(): boolean { return hellLoaded; }
+export function registerHell(hellEnemies: EnemyDef[], hellEncounters: EncounterDef[]): void {
+  if (hellLoaded) return;
+  hellLoaded = true;
+  for (const e of hellEnemies) { enemies.push(e); enemyById[e.id] = e; }
+  for (const e of hellEncounters) { encounters.push(e); encounterById[e.id] = e; }
+}
+/** 載地獄包（動態載入）；失敗時下一次呼叫會重試，這一次的 Promise 以錯誤結束，由呼叫端決定怎麼處理 */
+export function ensureHell(): Promise<void> {
+  if (hellLoaded) return Promise.resolve();
+  hellLoading ??= import('./enemies-hell').then(
+    (m) => registerHell(m.hellEnemies, m.hellEncounters),
+    (err: unknown) => { hellLoading = null; throw err; },
+  );
+  return hellLoading;
+}
+
+/**
+ * 某池某關的遭遇。`hell` 為假（一般難度）濾掉地獄遭遇、為真（難度 6）只留地獄遭遇；兩邊都只是 filter，
+ * 留下來的遭遇相對順序跟原陣列一樣，所以一般難度的抽法（佇列、rng.pick 的索引）跟加入地獄之前逐位元相同。
+ */
+export function encountersOfPool(pool: EnemyPool, act?: number, hell = false): EncounterDef[] {
+  if (hell && !hellLoaded) throw new Error('地獄資料還沒載入（要先 await ensureHell()）');
+  return encounters.filter((e) => e.pool === pool && !e.hidden && !!e.hell === hell && (act === undefined || !e.acts || e.acts.includes(act)));
 }
 
 /**

@@ -9,6 +9,7 @@ import type { Hero } from './hero';
 import { E, H, K_, type LogArg } from './logfmt';
 import { cardStats, discardHand, moveCard } from './deck';
 import { applyEffects } from './effects';
+import { computeSeeThrough, endSeal, endSeeThrough, hellDrawPenalty, initHell, isSealed, miasmaTick, recordPlay, redirectToTaunter, resolveStealPending, returnStolen, startSeal } from './hell';
 import type { Rng } from './rng';
 import { addStatus, decayTurnStatuses, getStatus, removeStatus, tickPoison } from './statuses';
 import { DEBUFFS, TURN_DECAY } from './types';
@@ -37,6 +38,8 @@ export function startCombat(input: {
   counters?: Record<string, number>;
   /** 第一位上一場就倒下了（連線）：倒著進場，開場秘寶、暖毯、第一回合都不跑（雲端審查 2026-10-17 中-5） */
   down?: boolean;
+  /** 難度 6「地獄」：這一場在第幾關（機制只看關數，見 hell.ts）。一般難度不填，`cs.hell` 就是 undefined */
+  hell?: { act: 1 | 2 | 3 };
 }): CombatState {
   const enc = encounterById[input.encounterId];
   if (!enc) throw new Error(`未知的遭遇：${input.encounterId}`);
@@ -118,6 +121,8 @@ export function startCombat(input: {
     if (wid) markRelic(cs, wid);
     log(cs, '暖毯還熱著，先有 {n} 點蜷縮', { n: input.mods.startBlock });
   }
+  // 地獄：第一回合開始之前掛上狀態（第一關的紫霧倒數）；一般難度不進這一行
+  if (input.hell) initHell(cs, input.hell.act);
   startPlayerTurn(cs);
   return cs;
 }
@@ -173,6 +178,8 @@ export function startPlayerTurn(cs: CombatState): void {
   if (cs.phase !== 'player') return;
   cs.turn += 1;
   cs.hits.length = 0;   // 分段演出只看這一拍新增的幾筆，上一回合的不用留著（稽核 2026-09-05 夜 低-1）
+  startSeal(cs);        // 地獄第二關：魔物上一輪貼的封條這個回合生效（一般難度 cs.hell 沒有，直接回）
+  computeSeeThrough(cs);   // 地獄第三關：看上一回合打最多的牌類，這回合那類被看穿（其他關與一般難度直接回）
   // 每位玩家各開一次自己的回合（連線版第一步 2026-09-11）。單機就是跑一次，順序與結果完全沒變。
   // 中途被中毒打倒就整個停下來——後面的人不用再抽牌了
   for (const p of cs.players) { if (p.down) continue; startSeatTurn(cs, p); if (cs.phase !== 'player') return; }
@@ -443,10 +450,11 @@ function startSeatTurn(cs: CombatState, p: PlayerCombat): void {
   p.playedThisTurn = [];
   p.taunt = false;   // 「我來擋」只保護一輪（連線版 2026-09-11）
   p.firstCardPlayed = false;   // 蓄力（doubleNext）改在這一支最前面清，見開頭
-  const n = 5 + p.drawNextTurn + (cs.turn === 1 ? relicSum(p.relics, 'firstTurnDraw') : 0);
+  const n = 5 + p.drawNextTurn + (cs.turn === 1 ? relicSum(p.relics, 'firstTurnDraw') : 0) - hellDrawPenalty(cs);   // 地獄第一關紫霧歸零後少抽 1（一般難度恆為 0）
   if (cs.turn === 1) for (const rid of p.relics) if ((relicById[rid]?.hooks.firstTurnDraw ?? 0) > 0) fireRelic(cs, rid, p);
   p.drawNextTurn = 0;
   drawCards(cs, n, p);
+  resolveStealPending(cs, p);   // 地獄第二關：魔物出手時沒牌可偷的張數，從新手牌裡補拿（沒有待偷的就直接回）
   // 每回合開始的秘寶效果（鐵砂袋、靈貓鈴）：排在抽牌之後，抽到的牌才算進這回合的手牌
   for (const rid of p.relics) {
     const h = relicById[rid]?.hooks.turnStart;
@@ -486,6 +494,9 @@ export function canPlay(cs: CombatState, uid: number, targetUid?: number, seat =
   const st = cardStats(card);
   if (st.keywords.includes('不可打出')) return { ok: false, reason: '不可打出' };
   if (st.def.type === 'attack' && p.noAttacks) return { ok: false, reason: '本回合不能再打攻擊牌' };
+  // 地獄第二關的封牌：魔物貼的封條只封攻擊或技能其中一類，能力牌從不被封（一般難度 cs.hell 沒有，這兩行不會成立）
+  if (isSealed(cs, st.def.type) === 'attack') return { ok: false, reason: '被封住了，這回合打不出攻擊牌' };
+  if (isSealed(cs, st.def.type) === 'skill') return { ok: false, reason: '被封住了，這回合打不出技能牌' };
   // 球球被定身：這回合攻擊牌整排打不出（毛線球怪的「纏住」）。
   // 這一側漏了很久——引擎本來只實作魔物被定身那一半，玩家身上的定身完全沒作用
   if (st.def.type === 'attack' && getStatus(p, '定身') > 0) return { ok: false, reason: '被定住了，這回合打不出攻擊牌' };
@@ -535,6 +546,8 @@ export function playCard(cs: CombatState, uid: number, targetUid?: number, seat 
   const p = cs.players[seat] as PlayerCombat;
   const card = p.hand.find((c) => c.uid === uid) as CardInstance;
   const st = cardStats(card);
+  // 地獄第三關的嘲諷：單體攻擊牌打別隻，改打嘲諷的（全體、隨機挑目標的牌 target 不是 'enemy'，不走這裡）
+  if (st.def.type === 'attack' && st.def.target === 'enemy') targetUid = redirectToTaunter(cs, targetUid);
   /**
    * 折價的那兩件（毛線球每回合第一張、破卷軸整場第一張）在這裡記（稽核 2026-09-10 中-3）。
    *
@@ -595,6 +608,7 @@ export function playCard(cs: CombatState, uid: number, targetUid?: number, seat 
     log(cs, '{relic}：第 {n} 張攻擊牌，傷害加倍', { relic: { relic: rid }, n });
   }
   p.cardsPlayedThisTurn += 1;
+  recordPlay(cs, st.def.type);   // 地獄第三關：記這回合打了哪一類（下回合算看穿；其他關直接回）
   (p.playedThisTurn ??= []).push({ uid: card.uid, cardId: card.cardId, upgraded: card.upgraded });
   cs.cardsPlayed += 1;
   p.firstCardPlayed = true;
@@ -865,6 +879,8 @@ export function rampageTurnFor(cs: CombatState): number {
 export function beginEnemyTurn(cs: CombatState): boolean {
   if (cs.phase !== 'player' || cs.pending) return false;
   for (const p of cs.players) { p.ready = false; delete p.forcedReady; }   // 舉的手到這裡就兌現了
+  endSeal(cs);   // 地獄第二關：封條只管這一個玩家回合
+  endSeeThrough(cs);   // 地獄第三關：看穿也只管這一個玩家回合
   // 每位玩家各收一次自己的回合（連線版第一步 2026-09-11）。單機跑一次，順序與結果完全沒變
   for (const p of cs.players) { if (p.down) continue; endSeatTurn(cs, p); if (cs.phase !== 'player') return false; }
   return beginEnemyTurnRest(cs);
@@ -1143,6 +1159,7 @@ export function stepEnemyTurn(cs: CombatState): boolean {
       addStatus(e, '消散', -1);
       if (getStatus(e, '消散') === 0) {
         e.dead = true; e.escaped = true; e.faded = true;   // 自己散掉的才算「什麼都沒留下」（見 types.ts 的 faded）
+        returnStolen(cs, e);   // 地獄第二關：偷的牌還回去
         log(cs, '{e}散去了', { e: E(e) });
         markCombatWon(cs);
       }
@@ -1205,7 +1222,11 @@ export function finishEnemyTurn(cs: CombatState): void {
     p.block = Math.min(p.block, keep);
     p.blockKeepThisTurn = 0;
   }
-  if (cs.phase === 'player') startPlayerTurn(cs);
+  if (cs.phase === 'player') {
+    // 地獄第一關的紫霧：一輪（玩家回合＋魔物回合）只在這裡數一次——先手香、整排定身都會走到這一行
+    miasmaTick(cs);
+    startPlayerTurn(cs);
+  }
 }
 
 export function combatResult(cs: CombatState): { hp: number; fishDelta: number; kills: number; potions: string[] } {

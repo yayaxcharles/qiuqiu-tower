@@ -205,6 +205,14 @@ describe('意圖牌與名字牌（中-6、中-7）', () => {
     const a = { baseSize: base, width: () => (natural * s.size) / base, setSize: (px: number) => { s.size = px; } };
     return { a, s, w0 };
   }
+  it('字級下限 15（使用者 2026-10-25）：基準字級 15 的牌子一格都不縮，只能走省略號', () => {
+    const l = label(249, 15);
+    expect(fitIntentWidth(l.a)).toBe(true);
+    expect(l.s.size).toBe(15);
+    const n = label(211, 15);
+    expect(fitNameWidth(n.a, 190)).toBe(true);
+    expect(n.s.size).toBe(15);
+  });
   it('縮字：一次 0.5、縮到放得下或碰到下限', () => {
     const width = (s: number): number => (249 * s) / 14;
     const s = shrinkToFit(14, 14 * 0.78, INTENT_MAX_W, width);
@@ -212,27 +220,38 @@ describe('意圖牌與名字牌（中-6、中-7）', () => {
     expect(shrinkToFit(14, 11, 100, width)).toBe(11);
     expect(shrinkToFit(14, 11, 300, width)).toBe(14);
   });
-  it('意圖牌 249：縮到放得下（不用省略號）；手機 333 縮到下限仍放不下 → 回傳 true 要截省略號', () => {
-    const l1 = label(249, 14);
+  it('意圖牌 249：基準字級高於 15 的才縮得動（縮到放得下，不用省略號）；手機 333 縮到下限仍放不下 → 回傳 true 要截省略號', () => {
+    const l1 = label(249, 19);
     expect(fitIntentWidth(l1.a)).toBe(false);
     expect(l1.a.width()).toBeLessThanOrEqual(INTENT_MAX_W + 0.5);
     const l2 = label(333, 19);
     expect(fitIntentWidth(l2.a)).toBe(true);
   });
   it('放得下的意圖牌一個像素不動', () => { const l = label(150, 14); expect(fitIntentWidth(l.a)).toBe(false); expect(l.s.size).toBe(14); });
-  it('名字牌 211 比框 190 寬：縮到放得下；本來放得下的不動', () => {
-    const l = label(211, 15);
+  it('名字牌 211 比框 190 寬：基準字級 17 縮到放得下；本來放得下的不動', () => {
+    const l = label(211, 17);
     expect(fitNameWidth(l.a, 190)).toBe(true);
     expect(l.a.width()).toBeLessThanOrEqual(190.5);
     const ok = label(150, 15);
     expect(fitNameWidth(ok.a, 190)).toBe(false);
     expect(ok.s.size).toBe(15);
   });
-  it('省略號不能裁切牌子本身（紅光圈、落影是牌子的偽元素）：程式把省略號做在牌子裡面那層 span，牌子自己不設 overflow', () => {
+  it('縮到下限（15）還放不下的意圖牌：樣式表在 200 處換行，不截省略號（10-26：日文「見透かし」關鍵字被截；繁中疊到隔壁魔物）', () => {
     const src = read('src/i18n/layout.ts');
-    expect(src).toContain("wrap.className = 'ell'");
-    expect(src).toContain('display:block;overflow:hidden;text-overflow:ellipsis');
+    expect(src).not.toContain("'ell'");
+    expect(src).not.toContain('text-overflow');
     expect(src).not.toMatch(/n\.style\.(overflow|textOverflow)/);
+    // 量自然寬度時放開換行與寬度上限，量完還原（否則牌子永遠 <= 200，縮字那一步量不到）
+    expect(src).toContain("n.style.whiteSpace = 'nowrap'");
+    expect(src).toContain("n.style.removeProperty('white-space')");
+    expect(src).toContain("n.style.removeProperty('max-width')");
+    const css = read('src/ui/styles/combat.css');
+    const rule = /\n\.combat \.intent \{[\s\S]*?\n\}/.exec(css)![0];
+    expect(rule).toContain(`max-width: ${INTENT_MAX_W}px;`);
+    expect(rule).toContain('width: max-content;');
+    expect(rule).toContain('white-space: normal;');
+    expect(rule).not.toContain('nowrap');
+    expect(rule).toMatch(/font-size: 15px;/);   // 字不縮到 15 以下
   });
 });
 

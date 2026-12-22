@@ -1,6 +1,6 @@
 import { victoryLinesFor, coopBossLines, dialogue, firstMeetLine, pick, planPick, setCoopStory, storyFor, type DialogueLine } from '../content/dialogue';
 import { playSlides, slidesReady, type Slide } from './slides';
-import { actClearSlides, endingSlides, prologueSlides, topSceneSlides } from './storyslides';
+import { actClearSlides, endingSlides, hellTopSceneSlides, prologueSlides, topSceneSlides } from './storyslides';
 import { playVideo, type VideoName } from './video';
 import { coopArtReady, follow, warmBlessing, warmEncounter, warmEventArt, warmQmarkArt, type Progress } from './preload';
 import { MAP_GATE_MS, gateProgress, progressBar, runProgress, warmRun } from './netload';
@@ -12,14 +12,15 @@ import { withCoopText } from './coop-text-loader';
 import { QMARK_BANNER, ambushEvent, loadQmarkText, playQmarkReveal, qmarkHeroText, qmarkText } from './qmark';
 import { potionById } from '../content/potions';
 import { relicById } from '../content/relics';
-import { resolvePendingAfterFight, type RunGain } from '../engine/run';
-import { encounterById, encounterSkin, enemyById, enemyNameFor } from '../content/enemies';
+import { resolvePendingAfterFight, runMods, type RunGain } from '../engine/run';
+import { encounterById, encounterSkin, enemyById, enemyNameFor, ensureHell, isHellLoaded } from '../content/enemies';
+import { difficultyMods } from '../content/difficulty';
 import { hasBossDoor } from './screenbg';
 import type { CoopSession } from '../net/session';
 import { clearRejoin } from '../net/rejoin';
 import { nodeById } from '../engine/map';
 import { ACTS, beginCombat, chooseNode, currentNode, finishCombat, makeMerchants, makeShops, newRun as engineNewRun } from '../engine/run';
-import { clearSave, loadDefeats, loadRun, recordBest, recordDefeat, saveRun } from '../engine/save';
+import { clearSave, encountersKnown, loadDefeats, loadRun, recordBest, recordDefeat, saveRun } from '../engine/save';
 import type { VictoryCtx } from '../content/victory-echoes';
 import type { CombatState, MapNode, RunState } from '../engine/types';
 import { type BgmName, setBgm } from './bgm';
@@ -30,7 +31,7 @@ import { notice, playDialogue, toast, bubbleOverUnit, heroSpeaker } from './dial
 import { speechBubbleAt } from './enemylayout';
 import { clear, el, ENTER_MS, keepLoops } from './dom';
 import { retireLeavingScreen, swapScreen } from './screenswap';
-import { closeScreenModals, closeStoryOverlays, setOverlayRoot } from './overlay';
+import { closeScreenModals, closeStoryOverlays, overlayRoot, setOverlayRoot } from './overlay';
 import { hideTooltip } from './tooltip';
 import { relayout } from './layouthooks';
 import { me } from '../engine/runplayer';
@@ -179,6 +180,8 @@ export class App {
   show(name: ScreenName, props: unknown = {}, opts: { quiet?: boolean } = {}): void {
     const r = screens.get(name);
     if (!r) throw new Error(`畫面尚未登記：${name}`);
+    // 只算換到**別的**畫面：連線大廳會因同伴進出安靜重畫自己，那不算玩家離開
+    if (this.stage.dataset['screen'] !== name) this.navSeq++;
     const track = this.bgmFor(name);
     if (track) setBgm(track);
     hideTooltip();   // 提示框的錨點就要被清掉了，不先關掉會變成孤兒黏在畫面上
@@ -316,8 +319,65 @@ export class App {
     void import('./netload-run').then((m) => { m.dropFirstPoses(); if (run) void m.preloadNextFights(run); }, () => undefined);
   }
 
+  /**
+   * 地獄包的載入／失敗提示條：放在標題畫面右上那排按鈕底下（`.notice` 在正上方，會壓到圖鑑按鈕）。
+   * 載入失敗時瀏覽器會記住這次失敗的動態載入，同一頁再試也不會重新抓，所以失敗提示附「重新整理」按鈕（標題畫面重整不掉存檔）。
+   */
+  private hellBar(text: string, reload = false): HTMLElement | null {
+    const layer = overlayRoot();
+    if (!layer) return null;
+    const bar = el('div', { class: 'notice hell-bar' }, el('span', {}, text));
+    if (reload) {
+      bar.classList.add('hell-bar-fail');
+      bar.append(el('button', { class: 'btn', onclick: () => location.reload() }, i18nT('重新整理')));
+      window.setTimeout(() => bar.remove(), 15000);
+    } else window.setTimeout(() => bar.remove(), 20000);
+    layer.append(bar);
+    return bar;
+  }
+
+  /** 這一級是地獄、而地獄包（`content/enemies.ts` 的 `ensureHell`）還沒載好 */
+  hellPending(difficulty: number): boolean { return difficultyMods(difficulty).hellMode && !isHellLoaded(); }
+
+  private hellLoading = false;
+  /** 換畫面的次數（`show` 換到別的畫面就加一）。地獄包載好時玩家若已走到別的畫面，回呼就不能再開局或拉回標題 */
+  private navSeq = 0;
+  private hellWaiters: { seq: number; go: () => void; fail: () => void; keep?: boolean }[] = [];
+  /**
+   * 難度 6 的魔物與遭遇資料另包：開新局、續玩、連線開局與接回都要先等它載好才往下（`go`），產生地圖與抽遭遇才拿得到地獄資料。
+   * 載不到（斷網）：跳提示、呼叫 `fail`（呼叫端回上一個畫面），**不開局**，下一次再按會重試。
+   * 載的期間再來的呼叫掛進清單、載完依序處理；載好時畫面已經換過（`navSeq` 變了）的那一筆就不叫 `go`／`fail`。
+   */
+  whenHellReady(difficulty: number, go: () => void, fail: () => void, keep = false): void {
+    if (!this.hellPending(difficulty)) { go(); return; }
+    this.hellWaiters.push({ seq: this.navSeq, go, fail, keep });
+    if (this.hellLoading) return;
+    this.hellLoading = true;
+    const bar = this.hellBar(i18nT('地獄資料載入中…'));
+    // 網路沒斷但一直卡著：20 秒（載入中提示條消失那一刻）當失敗，不然旗標一直留著、之後再按只排進清單、畫面沒提示（審查 2026-10-30 第 5 條）
+    let done = false;
+    const timer = setTimeout(() => settle(false), 20000);
+    const settle = (ok: boolean): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      this.hellLoading = false;
+      bar?.remove();
+      if (!ok) this.hellBar(i18nT('地獄資料載入失敗，請重新整理頁面再試一次。'), true);
+      // 只算最後一次：等的期間連按「出發」、換角色再按，每按一次就掛一筆，全部照跑會疊出好幾份序章（審查 2026-10-25 中-3）。
+      // 同一個畫面上掛著的幾筆都是互相取代的開局動作，最後按的那一次才是玩家要的
+      // keep＝連線接回：不跟開局動作互相取代、換過畫面也照叫（呼叫端自己確認連線還在），不然被丟掉時兩邊都卡住（推前審查 2026-10-30）
+      const all = this.hellWaiters.splice(0);
+      const last = all.filter((w) => !w.keep && w.seq === this.navSeq).pop();
+      for (const w of all) if (w.keep) (ok ? w.go : w.fail)();
+      if (last) (ok ? last.go : last.fail)();
+    };
+    ensureHell().then(() => settle(true), () => settle(false));
+  }
+
   /** `hero`＝選角畫面挑的那一位（2026-09-12）。沒填就是球球，舊的呼叫端不用改 */
   newRun(seed?: string, difficulty = 1, hero: Hero = 'ninja'): void {
+    if (this.hellPending(difficulty)) { this.whenHellReady(difficulty, () => this.newRun(seed, difficulty, hero), () => this.show('title')); return; }
     // 「新的一局」一定是單機，**先把上一場連線的殘留清掉**（見 `leaveCoop`）
     this.leaveCoop();
     this.sandbox = false;
@@ -364,6 +424,9 @@ export class App {
     const run = this.run;
     if (!run || run.flags['prologue']) { after(); return; }
     run.flags['prologue'] = true;   // 旗標規矩同 playOnce：不在這裡存檔
+    // 地獄（難度 6）不播開頭影片與序章幻燈片，選完角色直接進祝福（使用者 2026-10-26：「地獄模式開頭還用那個好怪」「開頭就不要那些說明了」）。
+    // 影片收尾原本會順手切第一關曲，跳過要自己切（同下面沒片子的角色）
+    if (runMods(run).hellMode) { setBgm('act1'); after(); return; }
     const pro = storyFor(hero).prologue;
     const proSlides = prologueSlides(hero);   // 圖配哪幾句見 storyslides.ts（除錯頁也叫同一支）
     // 播完時這一局還是同一局才接下去（2026-09-23 稽核 高-1）：連線斷了、回標題之後 `leaveCoop` 已經把這一局丟了，
@@ -407,6 +470,15 @@ export class App {
     this.sandbox = false;
     const run = from ?? loadRun();
     if (!run) return false;
+    // 地獄局：地獄包載好才接著打（存檔、局面碼的遭遇在 `checkRun` 先略過，載好之後在這裡補驗）；載不到回標題，存檔留著下次再試
+    if (this.hellPending(run.difficulty ?? 1)) {
+      this.whenHellReady(run.difficulty ?? 1, () => {
+        if (encountersKnown(run)) { this.continueRun(run); return; }
+        notice(i18nT('✗ 這個局面載不起來。'));
+        this.show('title');
+      }, () => this.show('title'));
+      return true;
+    }
     this.adoptRun(run, 0);   // 讀檔續玩也要換回那一局的角色；單機存檔一律坐 0 號（上面 `leaveCoop` 已經歸零）
     this.cs = null;
     // 讀檔續玩在二三關的那一關（稽核 2026-09-04 中 4）：`adoptRun` 已經照 `run.act` 抓了（2026-09-29 收進那裡），這裡不再叫第二次
@@ -781,8 +853,13 @@ export class App {
         });
       };
       // 塔頂門外段落只在第三關最終頭目前播放一次；前兩關的關主不應提前消耗這段劇情。
-      const top = run.act >= ACTS ? storyFor(localHero()).topScene : [];
-      const topSlides = topSceneSlides(localHero());
+      // 地獄（難度 6）的尾王是魔源、不是大俠貓：原本那段演的是師父在門後，跟魔源開場「你把師父怎麼了」矛盾，
+      // 改播地獄版（`hellTopScene`：師父倒在裂縫邊；兩位不同角色合演時 `storyFor` 已換成只有旁白的連線版）。
+      // 原版的圖畫的是大俠貓站著出手，地獄版配自己的圖（10-25 補：師父倒在裂縫邊、繭浮上來，見 `hellTopSceneSlides`）
+      const hell = runMods(run).hellMode;
+      const topStory = run.act >= ACTS ? storyFor(localHero()) : undefined;
+      const top = topStory ? (hell ? topStory.hellTopScene : topStory.topScene) : [];
+      const topSlides = hell ? hellTopSceneSlides(localHero()) : topSceneSlides(localHero());
       if (top.length) this.playOnce(`topScene:${run.act}`, top, playBoss, STORY_LITERAL, topSlides);
       else playBoss();
     } else go();
@@ -862,11 +939,22 @@ export class App {
         // 整段結局幻燈片一直配著最終戰的戰鬥曲，點完進結算畫面才換
         // 連線局也不播（2026-09-23 美術盤點）：比照開場的 `video: false`——那支是球球單人的故事（只有他跟師父），
         // 混搭局接著演的是兩人合演的結局，而且一台在看片、另一台乾等
-        const endVideo = (go: () => void): void => (!this.coop && (me(run, this.seat).hero ?? 'ninja') === 'ninja' ? playVideo('ending', go) : (setBgm('ending'), go()));
-        endVideo(() => {
+        // 地獄局也不播（使用者 2026-10-24）：原版結尾影片演的是一般結局，跟地獄收場對不上
+        const endVideo = (go: () => void): void => (!this.coop && !runMods(run).hellMode && (me(run, this.seat).hero ?? 'ninja') === 'ninja' ? playVideo('ending', go) : (setBgm('ending'), go()));
+        const playEnding = (): void => endVideo(() => {
           if (slidesReady(endSlides)) playSlides(endSlides, () => this.show('result'));
           else playDialogue(vic, () => this.show('result'), undefined, STORY_LITERAL);
         });
+        // 打倒的是有專屬收場的最終關主（地獄的魔源）就先演牠的收場再接結局；師父沒有收場對白，走原路
+        const finalIds = encounterById[cs.encounterId]?.enemies ?? [];
+        const finalBossId = finalIds.find((id) => enemyById[id]?.pool === '塔主') ?? '';
+        const finalOutro = dialogue.bossDefeatById[finalBossId];
+        const finalDef = enemyById[finalBossId];
+        if (finalOutro && finalDef) {
+          const finalUnit = cs.enemies.find((e) => e.enemyId === finalBossId);
+          const finalCast = { 塔主: { name: finalUnit?.name ?? finalDef.name, portrait: monsterUrl(monsterPhaseKey(finalDef.art, finalUnit?.phase ?? 0), 'idle'), id: finalBossId } };
+          playDialogue(finalOutro, playEnding, finalCast);
+        } else playEnding();
         return;
       }
       // 過關過場也走插圖幻燈片（使用者 2026-09-02：「開頭跟結尾的投影片過場很棒，希望每個關卡關主都有」）：

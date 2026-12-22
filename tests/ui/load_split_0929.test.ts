@@ -82,7 +82,7 @@ describe('停在封面時只抓不管選誰都會看到的', () => {
     for (const e of Object.values(enemyById)) monsters[e.art] = { idle: A(`m/${e.art}`) };
     _setManifestForTest({ ...EMPTY, monsters });
     const urls = new Set(firstFightUrls());
-    const weak = encounters.filter((e) => !e.hidden && e.pool === '弱' && (!e.acts || e.acts.includes(1)));
+    const weak = encounters.filter((e) => !e.hidden && !e.hell && e.pool === '弱' && (!e.acts || e.acts.includes(1)));
     expect(weak.length).toBeGreaterThan(3);
     for (const e of weak) for (const id of e.enemies) expect(urls.has(U(`m/${enemyById[id]!.art}`)), id).toBe(true);
     const weakArts = new Set(weak.flatMap((e) => e.enemies.map((id) => enemyById[id]!.art)));
@@ -196,7 +196,7 @@ describe('選好角色進入一局才抓那一位的圖', () => {
     // 2026-09-30：adoptRun 改叫 netload.ts 的 warmRun → netload-run.ts 的 startRun（先插隊要最低完成度，再照原本叫 preloadHeroArt，首載那支用傳的）
     expect(app).toContain('    warmRun(run, seat);');
     const netload = NETLOAD_RAW.replace(/\r\n/g, '\n');
-    expect(netload).toContain('void d.preloadHeroArt(run.players.map((p) => p.hero), run.act);');
+    expect(netload).toContain('void d.preloadHeroArt(run.players.map((p) => p.hero), run.act, runMods(run).hellMode);');
     expect(app).not.toMatch(/void preloadAct\(/);
   });
 });

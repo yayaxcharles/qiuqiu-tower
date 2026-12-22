@@ -26,7 +26,7 @@ import { ambushOutcomes } from './qmark';
 import type { CardInstance, CombatState, Effect, EnemyCombat, MapNode, PlayerCombat, RelicPool, RunEffect, RunState, Unit } from './types';
 import { me } from './runplayer';
 import { blessingById, type BlessingDef } from '../content/blessings';
-import { blessChoices, blessPickable, blessPickCount, rollBlessings, takeBlessing, type BlessPick } from './blessing';
+import { blessChoices, blessPickable, blessPickCount, rollBlessings, takeBlessing, takeStartAttack, type BlessPick } from './blessing';
 
 /**
  * 會算傷害的機器人（2026-09-02）。
@@ -54,7 +54,8 @@ export interface SmartStats {
   /** 陣亡的那場遭遇（打贏就是 null） */
   diedTo: string | null;
   /** 每一場關主戰：進場血量與結果 */
-  bosses: { id: string; act: number; hpIn: number; maxHp: number; won: boolean; turns: number }[];
+  /** `phase`＝打到第幾個形態（0＝第一形態；換血條的關主才會 > 0，量魔源四形態用） */
+  bosses: { id: string; act: number; hpIn: number; maxHp: number; won: boolean; turns: number; phase?: number }[];
   /** 每一場戰鬥：遭遇、掉了多少血、回合數 */
   fights: { id: string; floor: number; act: number; hpLost: number; turns: number; won: boolean; str: number }[];
 }
@@ -1434,7 +1435,7 @@ function fight(run: RunState, rng: Rng, encounterId: string | undefined, bonusFi
   const isBoss = encounterById[cs.encounterId]?.pool === '塔主';
   const r = finishCombat(run, cs, bonusFish);
   stats.fights.push({ id: cs.encounterId, floor: run.floor, act: run.act, hpLost: hpIn - (r ? me(run).hp : 0), turns: cs.turn, won: !!r, str: cs.player.statuses['爪力'] ?? 0 });
-  if (isBoss) stats.bosses.push({ id: cs.encounterId, act: run.act, hpIn, maxHp: me(run).maxHp, won: !!r, turns: cs.turn });
+  if (isBoss) stats.bosses.push({ id: cs.encounterId, act: run.act, hpIn, maxHp: me(run).maxHp, won: !!r, turns: cs.turn, phase: Math.max(0, ...cs.enemies.map((e) => e.phase)) });
   if (!r) { stats.diedTo = (cs.turn > 200 ? '僵局:' : '') + cs.encounterId; return; }
   if (r.cards.length) { takeCardReward(run, r, pickCard(run, r.cards)); closeCardReward(r); }
 }
@@ -1612,7 +1613,18 @@ export function smartBless(run: RunState, seat = 0): string | null {
     .map((x) => ({ ...x, v: blessingScore(run, x.def, seat) })).sort((a, b) => b.v - a.v);
   const best = scored[0];
   if (!best) return null;
-  return takeBlessing(run, seat, best.i, blessingPickFor(run, best.def, seat)) ? best.def.id : null;
+  if (!takeBlessing(run, seat, best.i, blessingPickFor(run, best.def, seat))) return null;
+  smartStartAttack(run, seat);
+  return best.def.id;
+}
+
+/** 地獄開局三選一攻擊牌：照戰利品的挑法，都不夠格就拿評分最高的（白送的牌不跳過）。沒有這一步（難度 1～5）就什麼都不做 */
+export function smartStartAttack(run: RunState, seat = 0): void {
+  const atk = me(run, seat).bless?.atk;
+  if (!atk?.length) return;
+  const opts = atk.map((id) => ({ id }));
+  const c = pickCard(run, opts, seat) ?? atk.slice().sort((a, b) => rating(b) - rating(a))[0];
+  takeStartAttack(run, seat, c ?? '');
 }
 
 /**

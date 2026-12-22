@@ -182,21 +182,98 @@ export function topSceneSlides(hero: string | undefined): Slide[] {
 export function endingSlides(hero: string | undefined, deckIds: string[], difficulty: number, ctx?: VictoryCtx): Slide[] {
   const vic = victoryLinesFor(deckIds, difficulty, hero, ctx);
   const coopArt = coopArtFor(hero);
-  if (coopArt) return coopSlides(coopArt.victory, vic);
+  if (coopArt) {
+    const s = coopSlides(coopArt.victory, vic);
+    // 地獄：第一張相擁圖前面先插「師父被魔氣纏住」那張（見 `hellWakeEnd`）。球球＋菲菲借菲菲版（圖裡兩人都在，10-25 使用者裁定），
+    // 其他五組 10-25 補了各自的雙人版
+    const corrupt = difficulty >= 6 ? HELL_CORRUPT_COOP[coopStoryKey(hero) ?? ''] : undefined;
+    const at = s[0] ? hellWakeEnd(s[0].lines) : -1;
+    if (corrupt && at > 0 && at < s[0]!.lines.length) {
+      return [{ img: `bg/${corrupt}`, lines: s[0]!.lines.slice(0, at) }, { img: s[0]!.img, lines: s[0]!.lines.slice(at) }, ...s.slice(1)];
+    }
+    return s;
+  }
   if (hasCoopScene(hero)) return [];
   const cut = Math.max(1, vic.findIndex((l) => l.slideBreak) + 1);
+  /*
+   * 地獄（2026-10-24 使用者裁定 B）：開頭幾句（注連繩接回去、師父睜開眼睛、重出江湖）師父才剛醒、人還跪在裂縫邊，
+   * 「抱在一起」那張要等到師父動手抱人那句才對得上，前幾句先配「師父被魔氣纏住」那張。
+   * 球球、菲菲用既有圖；噹噹、封封 10-25 補了各自的版本。
+   */
+  const at = difficulty >= 6 ? hellWakeEnd(vic) : -1;
+  const corrupt = HELL_CORRUPT_SOLO[hero ?? 'ninja'];
+  const wake: Slide[] = corrupt && at > 0 && at < cut ? [{ img: `bg/${corrupt}`, lines: vic.slice(0, at) }] : [];
+  const from = wake.length ? at : 0;
   if (hero === 'fengfeng') {
     // 封封結局最後一段是幾天後的院子練劍（EP01），在村口熱湯那張之後，自己配一張圖。
     // 打法插句、伏筆旁白都插在前面（見 `victoryLinesFor`），院子那段的起點要照第一句找，不能寫死第 10 句；
     // 那一句收在具名常數裡（2026-09-23 稽核 低-6：原本寫 `victory[10]`，結局多一句少一句就切到別人的話上）
     const found = vic.findIndex((l) => l.text === FENGFENG_YARD_FIRST);
     const yardStart = found > 0 ? found : vic.length;
-    return ['still_embrace', 'still_home', 'story_ep01'].map((n, i) => ({
+    return [...wake, ...['still_embrace', 'still_home', 'story_ep01'].map((n, i) => ({
       img: stillKey(hero, n),
-      lines: i === 0 ? vic.slice(0, cut) : i === 1 ? vic.slice(cut, yardStart) : vic.slice(yardStart),
-    }));
+      lines: i === 0 ? vic.slice(from, cut) : i === 1 ? vic.slice(cut, yardStart) : vic.slice(yardStart),
+    }))];
   }
-  return ['still_embrace', 'still_home'].map((n, i) => ({
-    img: stillKey(hero, n), lines: i === 0 ? vic.slice(0, cut) : vic.slice(cut),
-  }));
+  return [...wake, ...['still_embrace', 'still_home'].map((n, i) => ({
+    img: stillKey(hero, n), lines: i === 0 ? vic.slice(from, cut) : vic.slice(cut),
+  }))];
+}
+
+/**
+ * 地獄塔頂段（`hellTopScene`：師父倒在裂縫邊、魔源的繭浮上來）一整段配一張（2026-10-25 補圖）。
+ * 單人照角色；不同角色連線照 `coopStoryKey`（連線版是只有旁白的那份，圖畫兩人並肩擋在師父前面）；同角色雙人走單人那份。
+ */
+export function hellTopSceneSlides(hero: string | undefined): Slide[] {
+  const lines = storyFor(hero).hellTopScene;
+  if (!lines.length) return [];
+  const key = coopStoryKey(hero);
+  const img = key !== null ? HELL_TOP_COOP[key] : HELL_TOP_SOLO[hero ?? 'ninja'];
+  return img ? [{ img: `bg/${img}`, lines }] : [];
+}
+const HELL_TOP_SOLO: Readonly<Record<string, string>> = {
+  ninja: 'still_hell_top', feifei: 'feifei_still_hell_top', dangdang: 'dangdang_still_hell_top', fengfeng: 'fengfeng_still_hell_top',
+};
+const HELL_TOP_COOP: Readonly<Record<string, string>> = {
+  'feifei+ninja': 'feifei_coop_ninja_hell_top',
+  'dangdang+ninja': 'dangdang_coop_ninja_hell_top',
+  'dangdang+feifei': 'dangdang_coop_feifei_hell_top',
+  'fengfeng+ninja': 'fengfeng_coop_ninja_hell_top',
+  'feifei+fengfeng': 'fengfeng_coop_feifei_hell_top',
+  'dangdang+fengfeng': 'fengfeng_coop_dangdang_hell_top',
+};
+
+/** 地獄結局「師父被魔氣纏住」那張（單人照角色、連線照 `coopStoryKey`）。同角色雙人走單人那份 */
+const HELL_CORRUPT_SOLO: Readonly<Record<string, string>> = {
+  ninja: 'still_corrupt', feifei: 'feifei_still_corrupt', dangdang: 'dangdang_still_corrupt', fengfeng: 'fengfeng_still_corrupt',
+};
+const HELL_CORRUPT_COOP: Readonly<Record<string, string>> = {
+  'feifei+ninja': 'feifei_still_corrupt',
+  'dangdang+ninja': 'dangdang_coop_ninja_corrupt',
+  'dangdang+feifei': 'dangdang_coop_feifei_corrupt',
+  'fengfeng+ninja': 'fengfeng_coop_ninja_corrupt',
+  'feifei+fengfeng': 'fengfeng_coop_feifei_corrupt',
+  'dangdang+fengfeng': 'fengfeng_coop_dangdang_corrupt',
+};
+
+/**
+ * 地獄第三關關主門那一刻要先抓的兩張劇情圖：塔頂段那張＋結局開頭「師父被魔氣纏住」那張（2026-10-26 稽核 4）。
+ * 照這一局的角色／組合只回用得到的，鍵跟 `hellTopSceneSlides`、`endingSlides` 挑圖走同一組表（測試對過）。
+ */
+export function hellStoryImgKeys(hero: string | undefined): string[] {
+  const key = coopStoryKey(hero);
+  const top = key !== null ? HELL_TOP_COOP[key] : HELL_TOP_SOLO[hero ?? 'ninja'];
+  const corrupt = key !== null ? HELL_CORRUPT_COOP[key] : HELL_CORRUPT_SOLO[hero ?? 'ninja'];
+  return [top, corrupt].filter((k): k is string => !!k).map((k) => `bg/${k}`);
+}
+
+/**
+ * 地獄結局師父剛醒的那幾句到哪裡為止（之後才換相擁圖）。有「抱／攬進懷裡」那句就從那句換；
+ * 噹噹、封封與多數連線版沒有那句，就在「重出江湖」、主角回話之後換（地獄結局固定是 開頭→交代→重出江湖→回話）。
+ */
+function hellWakeEnd(lines: readonly DialogueLine[]): number {
+  const hug = lines.findIndex((l, i) => i > 0 && /懷裡/.test(l.text));
+  if (hug > 0) return hug;
+  const back = lines.findIndex((l) => l.speaker === '大俠貓' && l.text === '重出江湖。');
+  return back >= 0 ? back + 2 : -1;
 }

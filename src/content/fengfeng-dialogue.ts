@@ -1,4 +1,4 @@
-import type { DeckLeaning, DialogueLine } from './dialogue';
+import type { DeckLeaning, DialogueLine, HellVictoryHead } from './dialogue';
 
 export const fengfengSelection: DialogueLine[] = [
   {
@@ -207,6 +207,17 @@ export const fengfengVictory: DialogueLine[] = [
     "text": "看過兩邊了，沒人。等我收劍，你再進來。"
   }
 ];
+/** 地獄（難度 6）的塔頂段與結局開頭（2026-10-24 使用者核可；用法見 `dialogue.hellEndingLine` 的說明）。`reply` 只換字，`narrationAfter` 標記留在原句 */
+export const fengfengHellTopScene: DialogueLine[] = [
+  { speaker: "旁白", text: "菲菲扶著球球退到牆邊。師父倒在裂開的地板旁，手裡攥著半截斷掉的注連繩；紫霧正從縫裡往上湧。" },
+  { speaker: "球球", text: "封封，師父叫不醒喵！" },
+  { speaker: "封封", text: "繩子斷了一半，另一半在底下。你們顧著師父，別靠近裂縫。" },
+  { speaker: "旁白", text: "裂縫深處亮起一顆紫色的心臟，一隻巨大的繭慢慢浮了上來。封封拔劍，站到裂縫前。" },
+];
+export const fengfengHellVictoryHead: HellVictoryHead = {
+  opening: "注連繩接了回去，裂縫合上，紫霧散了。師父睜開眼睛，看著封封還舉著的劍。",
+  reply: "您醒了。先坐下，我把劍收好。",
+};
 export const fengfengVictoryVariants: DialogueLine[] = [
   {
     "speaker": "旁白",
@@ -513,6 +524,7 @@ export const fengfengDialogue = {
   prologue: fengfengPrologue, actClear1: fengfengActClear1, actClear2: fengfengActClear2,
   defeat: fengfengDefeat, victoryTeaser: fengfengVictoryTeaser, victory: fengfengVictory,
   victoryNarration: fengfengVictoryNarration, hardModeEpilogue: fengfengHardModeEpilogue, topScene: fengfengTopScene,
+  hellTopScene: fengfengHellTopScene, hellVictoryHead: fengfengHellVictoryHead,
   battleStart: fengfengShortLines.START ?? [], battleWin: fengfengShortLines.WIN ?? [],
   hungry: fengfengShortLines.HUNGRY ?? [], lowHp: fengfengShortLines.LOW ?? [],
   chestLines: fengfengShortLines.CHEST ?? [], restNapLines: fengfengShortLines.NAP ?? [],
@@ -570,7 +582,14 @@ export const FENGFENG_BOSS_LINES: Readonly<Record<string, string>> = {
   "這下全醒了，我得找地方躲喵！": "牠醒了。劍先收近一點，別被咬住。",
   "看來還沒打完喵。": "步子變了。剛才量好的距離，不算數了。",
   "師父，你都受傷了，別再打了喵！": "您的手受傷了，再使力會更嚴重！",
-  "還有力氣，我就繼續打喵。": "魔氣又多了。得把眼前這一關打完。"
+  "還有力氣，我就繼續打喵。": "魔氣又多了。得把眼前這一關打完。",
+  // 地獄尾王魔源的台詞（2026-10-24，等使用者過目）
+  "你把師父怎麼了喵？": "大俠貓在哪？你動過他嗎？",
+  "那條繩子，我來接喵！": "繩斷了就接上。我來。",
+  "對不起，不能放你出去喵。": "抱歉，不能讓你出去。",
+  "裡面伸出好多隻手，小心手牌喵！": "手太多。牌握緊，別讓它拿走。",
+  "牠把我的打法看穿了，得換個方式打喵！": "被看穿了。換一路。",
+  "牠在學我的招，那就打牠學不來的喵！": "它順著我的招式走。換一手，它就沒見過。",
 };
 export const FENGFENG_CAST_LINES: Readonly<Record<string, string>> = {
   "樓梯間掉著一本秘笈，翻開第一頁，是熟悉的字跡。": "樓梯間掉著一本秘笈。封封撿起來，拍掉封面上的灰，翻開第一頁。",

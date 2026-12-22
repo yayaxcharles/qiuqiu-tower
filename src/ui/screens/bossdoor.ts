@@ -4,7 +4,8 @@ import { artUrl } from '../assets';
 import { battleBgKey, battleBgStyle, bossDoorKey } from '../screenbg';
 import { el } from '../dom';
 import { renderHud } from '../hud';
-import { warmSlides } from '../preload';
+import { warmHellStory, warmSlides } from '../preload';
+import { runMods } from '../../engine/run';
 import { t as i18nT } from '../../i18n';
 
 /**
@@ -32,6 +33,8 @@ registerScreen('bossdoor', (app, root, props) => {
   // 打完這隻關主就會播過關幻燈片。趁門還關著先抓起來——那三張不再算進首載了（見 bgacts.ts），
   // 而這裡是一關裡唯一「畫面停住、等玩家動作」的時刻，最適合塞預載
   warmSlides(run.act);
+  // 地獄最後一關：塔頂段那張和結局「師父被魔氣纏住」那張也一起抓（難度 1～5 不抓，見 `warmHellStory`）
+  warmHellStory(run.act, runMods(run).hellMode);
 
   const door = artUrl('bg', bossDoorKey(run.act));
   /**
@@ -42,7 +45,7 @@ registerScreen('bossdoor', (app, root, props) => {
    * 只共用鍵、不共用放大率的話，門一拉開你看到的地板比較低，0.9 秒後切進戰鬥時
    * 整張背景會放大又往下沉一截——第一關差 27%，眼睛看得很清楚。
    */
-  const behind = el('div', { class: 'screen-bg', style: battleBgStyle(battleBgKey(run.act, run.floor, true)) });
+  const behind = el('div', { class: 'screen-bg', style: battleBgStyle(battleBgKey(run.act, run.floor, true, runMods(run).hellMode)) });
 
   let opened = false;
   const open = (): void => {

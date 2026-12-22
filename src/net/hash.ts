@@ -46,6 +46,8 @@ export function combatFingerprint(cs: CombatState): string {
     // 亂數狀態：走岔一步當下看不出來，下一次抽牌才爆開
     `r${cs.rng.state.a},${cs.rng.state.b},${cs.rng.state.c},${cs.rng.state.d}`,
     `k${cs.kills}`, `c${cs.cardsPlayed}`, `s${cs.stolenFish}`,
+    // 地獄的戰鬥內狀態（紫霧倒數等）：有才串，一般難度的指紋一個位元都不變
+    ...(cs.hell ? [`hl${JSON.stringify(cs.hell)}`] : []),
     // 開場還沒發的「給同伴」秘寶效果（2026-09-23，同心結、分食便當）：`beginCombat` 裡就發完刪掉，正常永遠是空的。
     // 有才串進來，舊的指紋一個位元都不變；萬一哪條路漏了沒發，兩台會各自留著一份，在這裡當場抓到
     ...(cs.pendingAllyRelics?.length ? [`pal[${cs.pendingAllyRelics.map((x) => `${x.seat}:${JSON.stringify(x.effects)}`).join(',')}]`] : []),
@@ -95,6 +97,9 @@ export function combatFingerprint(cs: CombatState): string {
       `pby${e.poisonedBy ?? ''}`,   // 誰下的毒——毒死牠時擊倒獎勵算在這個人頭上，兩邊記的人不一樣會分岔
       // 誰丟的迷魂香（2026-09-23 第二批）：牠打倒同伴時擊倒獎勵歸這一位。有才串（迷魂本身在狀態那一欄）
       ...(e.dazedBy !== undefined ? [`dzb${e.dazedBy}`] : []),
+      // 地獄第二關偷來的牌與還沒兌現的待偷張數：有才串（一般難度的指紋一個位元都不變）。偷錯人、少偷一張，下一手牌就分岔
+      ...(e.stolenCards?.length ? [`scd[${e.stolenCards.map((x) => `${x.seat}:${x.card.uid}`).join(',')}]`] : []),
+      ...(e.stealPending?.length ? [`spd[${e.stealPending.map((x) => `${x.seat}:${x.n}`).join(',')}]`] : []),
       // 頭上預告的那一招：兩邊預告不同，下一拍就會打出不一樣的東西
       e.move.label,
       statusOf(e),
@@ -149,6 +154,8 @@ export function runFingerprint(run: RunState): string {
       p.nextFight?.length ? `nf${JSON.stringify(p.nextFight)}` : '',
       // 開局祝福拿了哪一樣（2026-09-23 第三批 新A）：有才串，沒選過的局（舊存檔、還在選）指紋一個位元都不變
       ...(p.bless?.took ? [`bl${p.bless.took}`] : []),
+      // 地獄開局挑攻擊牌那一步（稽核 2026-10-26 第 7 條）：「跳過」與「還沒挑」牌組一樣，不串就分辨不出。只在這一局有攻擊牌選項時才串，難度 1～5 與沒這一步的局指紋不變
+      ...(p.bless?.atk?.length ? [`ba${p.bless.atkTook ?? '-'}`] : []),
     ].join('|'));
   }
   return fnv1a(parts.join('||')).toString(16).padStart(8, '0');

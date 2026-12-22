@@ -8,6 +8,16 @@
        `public/favicon.png` 是同日生的球球大頭（64×64，工具 `tools/gen_favicon.py`），換圖時檔名固定不用再改這行。
        用 %BASE_URL%（Vite 建置時換成 `base` 設定值）不寫死路徑：連線版與單機版的網址前綴不同。 -->
   <link rel="icon" type="image/png" href="%BASE_URL%favicon.png">
+  <!-- 貼到 LINE、臉書時的預覽（2026-12-22）：圖片一定要完整網址，相對路徑抓不到。圖＝public/og.jpg -->
+  <meta name="description" content="牌組闖關遊戲。選一隻貓，用招式牌一層一層往上打，把走火入魔的師父帶回家。打開瀏覽器就能玩，不用下載。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="爪破魔塔：球球參上">
+  <meta property="og:description" content="牌組闖關遊戲。選一隻貓，用招式牌一層一層往上打，把走火入魔的師父帶回家。打開瀏覽器就能玩，不用下載。">
+  <meta property="og:url" content="https://yayaxcharles.github.io%BASE_URL%">
+  <meta property="og:image" content="https://yayaxcharles.github.io%BASE_URL%og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
   <div id="app"></div>

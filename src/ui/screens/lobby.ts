@@ -3,7 +3,7 @@ import { clear, el } from '../dom';
 import { clearKeepBg, screenBg } from '../screenbg';
 import { hostRoom as hostDirect, joinRoom as joinDirect } from '../../net/rtc';
 import { hostRoom as hostRelay, joinRoom as joinRelay, resumeRoom as resumeRelay } from '../../net/ws';
-import { clearRejoin, noteRejoinRecv, touchRejoin, writeRejoin, type RejoinRecord } from '../../net/rejoin';
+import { clearRejoin, keepRejoinAfterFail, noteRejoinRecv, shouldConfirmLeave, touchRejoin, writeRejoin, type RejoinRecord } from '../../net/rejoin';
 import { CoopSession, REJOIN_WHY } from '../../net/session';
 import { newCoopRun } from '../../engine/run';
 import type { App } from '../app';
@@ -125,11 +125,28 @@ const coopHeroes: [Hero, Hero] = ['ninja', 'ninja'];
  * 清掉戰鬥與蓋在上面的劇情層，兩個人一起回到那一層的地圖。讀不回來（存檔點壞了）才照舊停下。
  * 告訴玩家「剛剛那一格要重來」，技術原因放在滑鼠提示與主控台。
  */
+/** 等地獄包的期間收到的最新一份存檔點（主機重送幾次都只留最後一份；載好只接回一次，不然會重複進地圖） */
+const hellResync = new WeakMap<CoopSession, { seat: number; json: string; why: string }>();
+
 function resyncTo(app: App, session: CoopSession, seat: number, json: string, why: string): void {
   let run: RunState | null = null;
   try { run = checkRun(JSON.parse(json) as Partial<RunState>); } catch { run = null; }
   // `why` 來自 `net/session.ts` 的 `onResync`（`stop`/`desync` 的原因，固定清單）；`troubleBanner` 顯示時才翻譯（見那裡的 i18n-dynamic）
   if (!run) { troubleBanner(app, `${why}（存檔點讀不回來）`); session.leave(); return; }
+  // 主機傳來地獄局、這台還沒載地獄包（自己還沒存檔點就被回收重整，接回前照難度 1 沒載）：`checkRun` 剛剛略過了遭遇檢查，
+  // 先載好再整個重跑一次（這次連遭遇一起驗），不然一開戰就「未知的遭遇」卡在地圖（審查 2026-10-30 第 1 條）。載不到就收線回標題，提示由 `whenHellReady` 顯示
+  if (app.hellPending(run.difficulty ?? 1)) {
+    const alive = (): boolean => app.coop === session && !session.stopped;
+    const waiting = hellResync.has(session);
+    hellResync.set(session, { seat, json, why });
+    if (waiting) return;   // 已經在等了：載好時用最新那份
+    app.whenHellReady(run.difficulty ?? 1, () => {
+      const last = hellResync.get(session);
+      hellResync.delete(session);
+      if (alive() && last) resyncTo(app, session, last.seat, last.json, last.why);
+    }, () => { hellResync.delete(session); if (alive()) { session.leave(); app.leaveCoop(); app.show('title'); } }, true);
+    return;
+  }
   // 劇情幻燈片、過場影片、對白這些蓋在上面的層：演完會自己接下一個畫面，重新同步之後不能再接。
   // 要走 `dropPendingFlows` 收（連畫面鎖一起解開），不能只拔節點（推前稽核 高-2）；過關走路那層沒有鎖，直接拔
   app.dropPendingFlows();
@@ -177,6 +194,20 @@ function makeSession(app: App, tx: Transport, isHost: boolean, resume?: { gen: n
     // 有效期從離開頁面那一刻算（跟中繼等人的算法一樣，推前稽核 中-1）；記錄已經清掉的話什麼都不做
     window.addEventListener('pagehide', touchRejoin);
   }
+  // 連線戰鬥打到一半重新整理或關分頁，先讓瀏覽器問一聲（2026-10-25 使用者：「按重新整理前先問一聲」）：
+  // 接回只能回到這一層的地圖、那一格整場重打，地獄魔源戰會從第一形態重來。按取消就什麼都沒發生。
+  // 戰鬥畫面與打完後的選牌畫面都問：接回的存檔點是開打前的地圖，選牌時重新整理那場也要重打（實測 2026-10-25）。
+  // 還沒有存檔點（序章、開局祝福、地獄挑攻擊牌）也問：那段接不回來、整局作廢（稽核 2026-10-26 第 2 條）。
+  // 地圖重新整理沒損失；整局結束（全滅、通關，連收場對白、結局幻燈片都算）沒東西可接，不問（稽核 2026-10-26 第 1 條）。判斷在 `shouldConfirmLeave`
+  window.addEventListener('beforeunload', (e) => {
+    if (!shouldConfirmLeave({
+      screen: app.stage.dataset['screen'], sameSession: app.coop === session, stopped: session.stopped,
+      finished: session.finished, hasCheckpoint: session.hasCheckpoint, hasRun: !!app.run,
+      runStatus: app.run?.status, phase: app.cs?.phase,
+    })) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
   app.coop = session;
   app.seat = seat;
   return session;
@@ -189,23 +220,38 @@ function makeSession(app: App, tx: Transport, isHost: boolean, resume?: { gen: n
 export function rejoinCoop(app: App, rec: RejoinRecord): void {
   // 舞台先空著（不要清它：裡面有換畫面要用的畫面層），接回之後直接換到地圖；等的期間用上緣那條提示
   document.body.append(el('div', { class: 'net-link', 'data-who': 'rejoin' }, t('正在接回剛剛的連線局……')));
-  const back = (why: string): void => {
-    clearRejoin();
+  const back = (why: string, keepRecord = false): void => {
+    if (!keepRecord) clearRejoin();   // 地獄包載入失敗：記錄留著，提示請玩家重新整理，重整後還能再接回一次
     app.leaveCoop();
+    // `leaveCoop` 自己也會清記錄：要留的話清完再寫回去（審查 2026-10-25 中-2）。有效期從現在重新起算，玩家照提示重新整理就接得回
+    if (keepRecord) keepRejoinAfterFail(rec);
     app.show('title');
+    if (keepRecord) {
+      // 記錄留著、重新整理就接得回來：只留 `whenHellReady` 已經跳出的「請重新整理頁面再試一次」，不再補「接不回」那句（稽核 2026-10-26 第 3 條）
+      document.querySelectorAll('.net-link[data-who="rejoin"]').forEach((n) => n.remove());
+      // eslint-disable-next-line no-console
+      console.warn('[連線] 地獄資料載入失敗，接回記錄留著：', why);
+      return;
+    }
     troubleBanner(app, why);   // troubleBanner 顯示時才翻譯
   };
-  resumeRelay(rec.code, rec.role, rec.recv).ready.then((tx) => {
-    const session = makeSession(app, tx, rec.role === 'host', { gen: rec.gen, checkpoint: rec.checkpoint });
-    session.rejoin();
-  // e.message 是 `net/ws.ts` 的 `resumeRelay` 丟出來的原因（固定清單），交給 troubleBanner 顯示時翻
-  }).catch((e: unknown) => back(e instanceof Error ? e.message : '接不回剛剛的連線局'));
+  // 存檔點是難度 6 的話，地獄包先載好才接線（存檔點進 `resyncTo` 驗證、之後開戰都要用到地獄資料）；載不到就放棄接回
+  const diff = Number(/"difficulty":(\d+)/.exec(rec.checkpoint ?? '')?.[1] ?? 1);
+  app.whenHellReady(diff, () => {
+    resumeRelay(rec.code, rec.role, rec.recv).ready.then((tx) => {
+      const session = makeSession(app, tx, rec.role === 'host', { gen: rec.gen, checkpoint: rec.checkpoint });
+      session.rejoin();
+    // e.message 是 `net/ws.ts` 的 `resumeRelay` 丟出來的原因（固定清單），交給 troubleBanner 顯示時翻
+    }).catch((e: unknown) => back(e instanceof Error ? e.message : '接不回剛剛的連線局'));
+  }, () => back('接不回剛剛的連線局', true));
 }
 
 function startCoop(app: App, tx: Transport, isHost: boolean): void {
   const seat = isHost ? 0 : 1;
   clearRejoin();   // 新的一局：上一局留在分頁裡的（例如打完之後還數著的「收到幾則」）清掉
   const session = makeSession(app, tx, isHost);
+  // 地獄包載不到：不開局，收線回標題（對方會看到斷線；提示已由 `whenHellReady` 顯示）
+  const giveUp = (): void => { session.leave(); app.leaveCoop(); app.show('title'); };
   const begin = (seed: string, diff: number, heroes?: string[]): void => {
     // 兩邊各自跑同一支、餵同一顆種子——傳的是種子不是狀態（鎖步的整個重點）。
     // 角色也一樣：開房的人挑好兩位，跟種子一起宣布，兩邊算出來的起手牌才會一樣
@@ -240,11 +286,12 @@ function startCoop(app: App, tx: Transport, isHost: boolean): void {
      * 跟標題畫面共用同一個設定，大廳裡改了標題畫面也跟著變；協定本來就帶難度，客戶端照宣布的開。
      */
     const diff = selectedDifficulty();
-    session.start(seed, diff, '', heroes);
-    begin(seed, diff, heroes);
+    // 難度 6：地獄包（`content/enemies.ts`）先載好才宣布開局，這樣主機不會在客戶端還沒開局前就先動作；載不到就收線回標題
+    // 等地獄包的期間房客走了（會話已停）：不開局，房客那支同樣有這一行（審查 2026-10-25 小-5）
+    app.whenHellReady(diff, () => { if (session.stopped) return; session.start(seed, diff, '', heroes); begin(seed, diff, heroes); }, giveUp);
   } else {
-    // 客戶端等主機宣布，收到才開——不能自己挑種子，那樣兩邊一定不一樣
-    session.onStartRun((seed, diff, _enc, heroes) => begin(seed, diff, heroes));
+    // 客戶端等主機宣布，收到才開——不能自己挑種子，那樣兩邊一定不一樣。難度 6 要等地獄包載好才開局（兩邊都在開戰前載好）
+    session.onStartRun((seed, diff, _enc, heroes) => app.whenHellReady(diff, () => { if (session.stopped) return; begin(seed, diff, heroes); }, giveUp));
   }
 }
 

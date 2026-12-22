@@ -1,4 +1,4 @@
-import { ACTS, potionCapacity } from '../../engine/run';
+import { ACTS, potionCapacity, runMods } from '../../engine/run';
 import { clearRejoin } from '../../net/rejoin';
 import { cardById, cardNameFor } from '../../content/cards';
 import { relicById } from '../../content/relics';
@@ -7,6 +7,7 @@ import { BOSS_ART, BOSS_HURT_ART, BOSS_MOVE_ART, encounterById, enemyById, enemy
 import { potionById } from '../../content/potions';
 import { aliveEnemies, dazeTarget, isDazed, willRevive } from '../../engine/actions';
 import { relicCounterKey } from '../../engine/counters';
+import { miasmaClaw, tauntingEnemy } from '../../engine/hell';
 import { rampageTurnFor, allReady, beginEnemyTurn, canPlay, endTurn, finishEnemyTurn, IDLE_FORCE_MS, playCard, potionBlockedReason, resolveChoice, stepEnemyTurn, usePotion, waitingFor } from '../../engine/combat';
 import { previewHpLoss } from '../../engine/preview';
 import { cardStats } from '../../engine/deck';
@@ -397,13 +398,16 @@ interface Snap {
   handN: number;   // 手牌張數與飯糰：同伴讓我抽牌／分飯糰時，只換立繪那條路碰不到手牌與側欄，要退回整頁重畫
   energy: number;
   relicFiredLen: number;   // 這一拍哪幾件秘寶動了：跟 `cs.relicFired` 相減就知道（見 `flashRelics`）
+  /** 側欄地獄小標籤（紫霧、滅世、封條）的內容：同伴打進魔源下一形態時這幾個會變，局部更新碰不到側欄，要退回整頁重畫（審查 2026-10-25 中-4） */
+  hellTags: string;
 }
 /** `me`＝**這台機器的那一位**（座位 0 或 1）。快照是拿來比「我這邊變了什麼」的，不能固定看第一位 */
+const hellTagsKey = (cs: CombatState): string => `${cs.hell?.miasmaLeft ?? ''}|${cs.hell?.doom ?? ''}|${cs.hell?.sealed ?? ''}`;
 function snap(cs: CombatState, me: PlayerCombat): Snap {
   return {
     phase: cs.phase,
     hp: me.hp, block: me.block, logLen: cs.log.length, hitsLen: cs.hits.length, handN: me.hand.length, energy: me.energy,
-    energyGain: cs.energyGain, relicFiredLen: cs.relicFired.length,
+    energyGain: cs.energyGain, relicFiredLen: cs.relicFired.length, hellTags: hellTagsKey(cs),
     buff: sumStatus(me, GOOD_STATUS), debuff: sumStatus(me, BAD_STATUS),
     growth: getStatus(me, '爪力') + getStatus(me, '貓步'),
     choke: getStatus(me, '中毒'), stealth: getStatus(me, '隱身'),
@@ -1505,7 +1509,7 @@ registerScreen('combat', (app, root, props) => {
   const bonusUpgrades = (props as { bonusUpgrades?: number } | null)?.bonusUpgrades ?? 0;
   // 關主戰用專屬戰場（boss1/2/3 依關數）；圖還沒生好就照舊用該關色調。
   // 算法搬到 `screenbg.ts` 的 `battleBgKey` 給關主門共用（稽核 2026-09-10 中-2，順便修掉少 `bg/` 前綴那個老 bug）
-  const bgKey = battleBgKey(run.act, run.floor, encounterById[cs.encounterId]?.pool === '塔主');
+  const bgKey = battleBgKey(run.act, run.floor, encounterById[cs.encounterId]?.pool === '塔主', runMods(run).hellMode);
 
   type Targeting = { kind: 'card'; uid: number } | { kind: 'potion'; id: string } | null;
   let targeting: Targeting = null;
@@ -2017,6 +2021,18 @@ registerScreen('combat', (app, root, props) => {
       if (sum && !summonShown) text += t('＋召 {n} 隻', { n: sum.n });
       const steal = m.effects.find(has('stealFish'));
       if (steal) text += t('＋偷 {n}', { n: steal.n });
+      // 地獄第二關：偷牌與封牌也要在牌子上講（封哪一類要預告，玩家才來得及改打法）
+      const stealC = m.effects.find(has('stealCard'));
+      if (stealC) text += t('＋偷牌 {n}', { n: stealC.n });
+      const seal = m.effects.find(has('sealType'));
+      if (seal) text += seal.type === 'attack' ? t('＋封攻擊') : t('＋封技能');
+      // 有傷害又有守：主分支只寫了攻，守要補上（地獄魔源哭面、墨筆落筆、藥蝠分藥；上線前修正 6，2026-10-24）
+      if ((hits.length || rnd || boom) && blk) text += t('＋守 {n}', { n: computeBlock(blk.amount, e) });
+      if ((hits.length || rnd || boom) && blkAll) text += t('＋守 {n}（全體）', { n: computeBlock(blkAll.amount, e) });
+      // 增益招同時加爪力（或別的狀態）與防禦：主分支只寫了守，自己得到的狀態也要寫（鐘鳴、沙落護體、倒轉沙漏）
+      if (!hits.length && !rnd && !boom && !byStatus.length && (blk || blkAll)) {
+        for (const f of m.effects) if (f.kind === 'statusSelf') text += t('＋{status} {n}', { status: term(f.name), n: f.amount });
+      }
       const heal = m.effects.find(has('heal'));
       if (heal && (hits.length || rnd || blk)) text += t('＋回 {n}', { n: heal.percent ? Math.round(e.maxHp * heal.percent / 100) : heal.n });
       // 照著學一動兩張時（二三關），普攻那張會把「照你的毒打」那張蓋掉——兩段都要寫出來
@@ -2044,6 +2060,8 @@ registerScreen('combat', (app, root, props) => {
     const before = lastIntent.get(e.uid);
     const flip = before !== undefined && before !== text;
     lastIntent.set(e.uid, text);
+    // 地獄第三關的看穿：這個玩家回合哪一類牌被看穿，每張意圖牌都講（算看穿不算換招，所以放在翻牌判斷之後）
+    if (cs.hell?.seeThrough) text += cs.hell.seeThrough === 'attack' ? t('（看穿：攻擊）') : t('（看穿：技能）');
     const node = el('div', { class: `intent i-${m.intent}${flip ? ' changed' : ''}` });
     /*
      * **「穿透」要標出來**（2026-09-14 使用者以為虛無貓有 bug：「她的攻擊都會無視我的蜷縮」）。
@@ -2110,6 +2128,8 @@ registerScreen('combat', (app, root, props) => {
         case 'heal': parts.push(t('自己回復 {n} 點生命', { n: fx.n })); break;
         case 'stealFish': parts.push(t('偷走你 {n} 條小魚乾', { n: fx.n })); break;
         case 'discardRandomHand': parts.push(t('讓你下回合少抽 {n} 張牌', { n: fx.n })); break;
+        case 'stealCard': parts.push(t('順走你 {n} 張牌藏在牠身上（手上沒牌就拿下一手剛抽到的）：牠倒下、換形態、逃走或戰鬥結束時還你', { n: fx.n })); break;
+        case 'sealType': parts.push(fx.type === 'attack' ? t('封住你下一回合的攻擊牌：整回合打不出來（能力牌不受影響）') : t('封住你下一回合的技能牌：整回合打不出來（能力牌不受影響）')); break;
         case 'escape': parts.push(t('逃走')); break;
         // ---- 2026-09-02 第二波魔物的四個新效果 ----
         case 'selfDestruct': parts.push(t('自爆：造成 {n} 點傷害，然後牠自己也倒下', { n: hitOf(fx)?.dmg ?? 0 })); break;
@@ -2125,7 +2145,10 @@ registerScreen('combat', (app, root, props) => {
     // 迷魂香（2026-09-23 第二批）：上面那些數字是牠這一下的力道，但這一輪會打在牠旁邊的同伴身上
     const dazeAt = dazeTarget(cs, e);
     const daze = isDazed(e) ? t('迷魂了：這一輪的攻擊改打{target}，不打你。', { target: dazeAt ? enemyName(dazeAt.enemyId, cs.player.hero) : t('空氣（旁邊沒有同伴）') }) : '';
-    return daze + (e.charged && m.intent === 'attack' ? t('{body}（已蓄力，傷害已經算進去了）。', { body }) : t('{body}。', { body }));
+    const seen = cs.hell?.seeThrough;
+    const seeNote = seen === 'attack' ? t('被看穿了：你上一回合攻擊牌打得最多，這回合你的攻擊牌傷害減半。換個打法就能繞過。')
+      : seen === 'skill' ? t('被看穿了：你上一回合技能牌打得最多，這回合你的技能牌給的蜷縮減半、對魔物上的減益層數也減半。換個打法就能繞過。') : '';
+    return seeNote + daze + (e.charged && m.intent === 'attack' ? t('{body}（已蓄力，傷害已經算進去了）。', { body }) : t('{body}。', { body }));
   }
 
   /**
@@ -2205,6 +2228,11 @@ registerScreen('combat', (app, root, props) => {
         row.prepend(chip(t('越戰越勇'), null, String(left), 'bad'));
       }
       if (e.stolen > 0) row.prepend(chip(t('叼著小魚乾'), null, String(e.stolen), 'bad'));
+      // 地獄第二關偷來的牌：掛牌名（原主的牌名，連線時各看各的角色版本），打倒牠才拿得回來
+      if (e.stolenCards?.length) row.prepend(chip(t('偷走的牌'), null, e.stolenCards.map((x) => nameFor(cs.players[x.seat]?.hero, x.card.cardId) + (x.card.upgraded ? '＋' : '')).join('、'), 'bad stolen'));
+      // 地獄第三關：嘲諷（單體攻擊都改打牠）與同伴倒下暴怒，都是畫面上看不出來的規則，照慣例掛牌
+      if (def?.taunt) row.prepend(chip(t('嘲諷'), null, '', 'bad'));
+      if (def?.enrageOnAllyDeath) row.prepend(chip(t('同伴倒下暴怒'), null, `+${def.enrageOnAllyDeath}`, 'bad'));
       if (e.charged) row.prepend(chip(t('蓄力'), null, '', 'bad'));
       if (e.invulnIn > 0) row.prepend(chip(t('無敵'), null, '', 'bad'));
       if (def?.reviveGroup && !def.neverRevive) row.prepend(chip(t('同生共死'), null, '', 'bad'));   // 蛙大名自己倒了就倒了，不掛這塊牌
@@ -2300,7 +2328,11 @@ registerScreen('combat', (app, root, props) => {
        * 連線時我是球球、對面是菲菲的話，鏡子抄的是她的牌，牌子上寫「絕學·連珠針」，
        * 亮出來的牌面卻會是球球的畫與「絕學·貓爪抓」——同一張牌兩個名字，正是 2026-09-12 修過的那個毛病。
        */
-      for (const c of learned) if (cardById[c.cardId]) cardsEl.append(cardNode({ uid: 0, cardId: c.cardId, upgraded: c.upgraded }, { small: true, ...(cs.player.hero ? { hero: cs.player.hero } : {}) }));
+      // 連線的魔源真身兩位的牌都學，各張帶出牌者（`c.hero`），照那一位的版本畫（2026-10-30）
+      for (const c of learned) {
+        const hero = c.hero ?? cs.player.hero;
+        if (cardById[c.cardId]) cardsEl.append(cardNode({ uid: 0, cardId: c.cardId, upgraded: c.upgraded }, { small: true, ...(hero ? { hero } : {}) }));
+      }
       node.querySelector('.sprite-box')?.append(cardsEl);
     }
     const picture = node.querySelector<HTMLElement>('.sprite-box');
@@ -2384,8 +2416,26 @@ registerScreen('combat', (app, root, props) => {
 
     const combo = el('span', {}, t('連抓 {n}', { n: p.cardsPlayedThisTurn }));
     attachTooltip(combo, term('連抓'));
+    // 地獄第一關的紫霧倒數：放在回合數旁邊（沒有紫霧的戰鬥整個不出現）；歸零後換成「紫霧已滿」
+    const miasma = cs.hell?.miasmaLeft;
+    const miasmaChip = miasma === undefined ? null : el('b', { class: miasma === 0 ? 'miasma full' : 'miasma' }, miasma === 0 ? t('紫霧已滿') : t('紫霧 {n}', { n: miasma }));
+    if (miasmaChip) attachTextTooltip(miasmaChip, t('紫霧'), miasmaClaw(cs) === 2 ? t('倒數歸零後，魔物每一輪全體爪力 +2，你每回合少抽 1 張牌。') : t('倒數歸零後，魔物每一輪全體爪力 +{n}，你每回合少抽 1 張牌。', { n: miasmaClaw(cs) }));
+    // 魔源真身的滅世倒數：只有真身才有；歸零那一輪換成「滅世！」亮紅
+    const doom = cs.hell?.doom;
+    const doomChip = doom === undefined ? null : el('b', { class: doom === 0 ? 'miasma full' : 'miasma' }, doom === 0 ? t('滅世！') : t('滅世 {n}', { n: doom }));
+    if (doomChip) attachTextTooltip(doomChip, t('九尾滅世'), t('倒數歸零那一輪，魔源的下一動是九尾滅世：{dmg} 點，照常吃爪力。放完會重新倒數。', { dmg: cs.enemies.map((x) => enemyById[x.enemyId]?.phases?.[x.phase - 1]?.doom?.move.effects[0]).find((v) => v?.kind === 'damage')?.amount ?? 0 }));
+    // 地獄第二關的封條：這個玩家回合哪一類牌被封（灰掉的牌看起來跟沒飯糰一樣，所以另外標明）；沒被封就整個不出現
+    const sealed = cs.hell?.sealed;
+    // 兩類同時封（`both`）就並排兩個標籤
+    const sealChips = (sealed === 'both' ? ['attack', 'skill'] : sealed ? [sealed] : []).map((ty) => {
+      const chip = el('b', { class: 'miasma seal' }, ty === 'attack' ? t('封：攻擊') : t('封：技能'));
+      attachTextTooltip(chip, t('封條'), t('這一回合被封條封住的牌打不出來（能力牌不受影響）。'));
+      return chip;
+    });
     const piles = el('div', { class: 'piles' },
       el('span', {}, t('第 {n} 回合', { n: cs.turn })),
+      // 地獄的小標籤自己一整列、放不下就換行，不擠「第 N 回合」那行（沒有標籤就整列不出現）
+      ...(miasmaChip || doomChip || sealChips.length ? [el('span', { class: 'hell-tags' }, ...(miasmaChip ? [miasmaChip] : []), ...(doomChip ? [doomChip] : []), ...sealChips)] : []),
       // 這一行同時是「牌堆在哪」的座標：新發的牌就是從這裡飛出來的（見 dealFrom）
       // 三個牌堆都點得開（使用者 2026-09-03：「戰鬥中我看不到我的抽牌堆跟棄牌堆」）：
       // 抽牌堆照名字排序，不洩漏真正的順序；棄牌堆、消耗堆照丟進去的順序
@@ -2490,6 +2540,7 @@ registerScreen('combat', (app, root, props) => {
       const node = cardNode(c, {
         small: true,
         plays: cs.cardPlays?.[c.uid] ?? 0,
+        seenAttack: cs.hell?.seeThrough === 'attack',
         selected: targeting?.kind === 'card' && targeting.uid === c.uid,
         disabled: !canAct() || !chk.ok,
         onClick: () => onCard(c.uid),
@@ -2618,8 +2669,9 @@ registerScreen('combat', (app, root, props) => {
             // 拖著的牌會蓋住底下的魔物，不高亮的話多怪時看不出這一下會打誰。
             // 直接動 class 不重畫：重畫會把正在拖的那張牌換成新節點，拖曳當場斷掉
             for (const u of root.querySelectorAll('.unit.enemy.drag-over')) u.classList.remove('drag-over');
-            if (uid !== null) root.querySelector(`.unit.enemy[data-uid="${uid}"]`)?.classList.add('drag-over');
-            damagePreview(uid === null ? null : c.uid, uid ?? undefined);   // 拖到哪一隻，就先標出會扣多少
+            const shown = tauntSnap(c.uid, uid);   // 嘲諷：高亮落在實際會挨打的那隻（打出去時仍傳原目標，引擎記戰報）
+            if (shown !== null) root.querySelector(`.unit.enemy[data-uid="${shown}"]`)?.classList.add('drag-over');
+            damagePreview(uid === null ? null : c.uid, uid ?? undefined);   // 預覽是在複本上真的打一次，嘲諷的改寫自然算進去；拖到哪一隻，就先標出會扣多少
           },
           // 點擊那兩條路都先過 canAct()，拖曳這條原本沒有——撒手鐧那類牌打完到自動結束回合之間
           // 有 650 毫秒的空窗，在那時候抓起另一張牌拖到魔物回合再放開，就會繞過那道關
@@ -2692,6 +2744,7 @@ registerScreen('combat', (app, root, props) => {
     const field = box?.querySelector<HTMLElement>('.field');
     if (!box || !field) return false;
     if (before.handN !== my().hand.length || before.energy !== my().energy) return false;   // 手牌或飯糰變了（同伴的「你也抽一張」「飯糰分你」）：退回整頁重畫（審查 中-1）
+    if (before.hellTags !== hellTagsKey(cs)) return false;   // 紫霧、滅世、封條變了：側欄的小標籤要重建
     if (cs.enemies.some((e) => !e.dead && !lineup.includes(e.uid))) return false;
     for (const e of cs.enemies) {
       const old = field.querySelector<HTMLElement>(`.unit.enemy[data-uid="${e.uid}"]`);
@@ -2742,6 +2795,17 @@ registerScreen('combat', (app, root, props) => {
     return true;
   }
 
+  /**
+   * 嘲諷：選的是單體攻擊牌、場上有魔物嘲諷時，打誰都落在嘲諷的身上（引擎照同一條規則改寫，見 `redirectToTaunter`）。
+   * 回「實際會挨打」的那隻；不是這種牌、沒人嘲諷、或本來就點到嘲諷的，原樣回。畫面的箭頭、預覽、拖曳高亮都問這一支。
+   */
+  const tauntFor = (cardUid: number): EnemyCombat | undefined => {
+    const c = my().hand.find((x) => x.uid === cardUid);
+    const d = c ? cardStats(c).def : undefined;
+    return d && d.type === 'attack' && d.target === 'enemy' ? tauntingEnemy(cs) : undefined;
+  };
+  const tauntSnap = (cardUid: number | null, uid: number | null): number | null =>
+    uid === null || cardUid === null ? uid : (tauntFor(cardUid)?.uid ?? uid);
   /** 選目標時鋪的接盤子：點空白處＝取消（整頁重畫與 `patchTargeting` 共用） */
   const targetCatcher = (): HTMLElement =>
     el('div', { class: 'target-catcher', onclick: () => { setTargeting(null); if (!patchTargeting()) render(); } });
@@ -3035,7 +3099,11 @@ registerScreen('combat', (app, root, props) => {
         aimRaf = 0;
         if (!aimAt || !box.isConnected || !svg.isConnected) return;
         const { x, y } = aimAt;
-        const foe = document.elementFromPoint(x, y)?.closest<HTMLElement>('.unit.enemy.targetable');
+        const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>('.unit.enemy.targetable');
+        // 嘲諷：箭頭吸到嘲諷的身上，玩家看得到這一下實際會打誰
+        const snapped = hit && targeting?.kind === 'card' ? tauntSnap(targeting.uid, Number(hit.dataset['uid'])) : null;
+        const foe = snapped !== null && snapped !== Number(hit?.dataset['uid'])
+          ? box.querySelector<HTMLElement>(`.unit.enemy[data-uid="${snapped}"]`) ?? hit : hit;
         draw(foe ? centreOf(foe, 0.45) : toStage(x, y), !!foe);
         // 吸附到哪一隻就先標出這一下會扣多少（`damagePreview`）；沒吸附就收掉
         damagePreview(foe && targeting?.kind === 'card' ? targeting.uid : null, foe ? Number(foe.dataset['uid']) : undefined);
@@ -4399,7 +4467,7 @@ registerScreen('combat', (app, root, props) => {
      * 底下那兩支換口氣、換名牌的就整個跳過——連線時「球球：……喵」是球球本人在講。
      */
     const coop = coopBossLines(bossId, phase >= 2 ? 'phase3' : 'phase2', my().hero);
-    const lines = coop ?? (phase >= 2
+    const lines = coop ?? dialogue.bossFormTalkById[bossId]?.[phase - 1] ?? (phase >= 2
       ? (dialogue.bossPhase3ById[bossId] ?? dialogue.bossPhase3Generic)
       : (dialogue.bossPhase2ById[bossId] ?? dialogue.bossPhase2Generic));
     // 「塔主」木牌只留給師父本人；其他關主的吐槽掛自己的名字（貓又婆婆等）

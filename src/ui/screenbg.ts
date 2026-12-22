@@ -1,5 +1,5 @@
 import { artUrl } from './assets';
-import { BG_VARIANTS, art26Keys } from './bgacts';
+import { BG_VARIANTS, art26Keys, hellBgKey } from './bgacts';
 import { el } from './dom';
 
 /**
@@ -68,7 +68,8 @@ export function clearKeepBg(root: HTMLElement): void {
  * 原本 15 層內就把三種跑完，改成一關一種，「越爬越高」才有感。
  * 同一關內仍用樓層輪三張變化圖。
  */
-export function tierBgKey(floor: number): string {
+export function tierBgKey(floor: number, hell = false): string {
+  if (hell) return hellBgKey(floor);   // 難度 6：三關各三張地獄背景（`bgacts.ts`），輪法同下
   const tier = floor <= 15 ? 'low' : floor <= 30 ? 'mid' : 'top';
   // 2026-10-06 新背景（`art26Keys`）排在舊三張後面一起輪；沒進倉的跳過（只剩舊三張就是原本的輪法）。
   // 清單還沒讀進來（一張都查不到）時退回該色調的第一張
@@ -141,7 +142,8 @@ export function hasBossDoor(act: number): boolean {
  * manifest 的鍵是 `bg/boss1`，查不到就回一張灰剪影的 data URI，於是判斷永遠退回樓層色調，
  * 三張畫好的關主戰場（合計 89 KB）從來沒被畫出來過。
  */
-export function battleBgKey(act: number, floor: number, isBoss: boolean): string {
+export function battleBgKey(act: number, floor: number, isBoss: boolean, hell = false): string {
+  if (hell) return hellBgKey(floor);   // 地獄沒有專屬關主戰場，關主戰也用該關的地獄背景
   if (isBoss) {
     const key = `bg/boss${Math.min(3, Math.max(1, act))}`;
     if (!artUrl('bg', key).startsWith('data:')) return key;
@@ -154,6 +156,12 @@ export function tierBgZoom(key: string): number {
 }
 
 /**
+ * 地獄第二、三關的戰鬥背景調亮（2026-10-24 使用者裁定 C）：深色魔物（斥候烏鴉、旗手小鬼、鏡眼、煙遁鼠、垃圾小妖）站上去對比太低。
+ * 用 CSS 亮度、不動圖檔；第一關與一般難度不在表裡。畫面下半（魔物站的區域）平均亮度：第二關 52→64、第三關 58→69（第一關約 62）。
+ */
+const HELL_BG_LIFT: Readonly<Record<string, number>> = { 'bg/bg_hell_2': 1.22, 'bg/bg_hell_3': 1.18 };
+
+/**
  * 戰場那張圖該怎麼鋪——**圖跟放大率一起給**，讓所有畫戰場的地方長得一模一樣。
  *
  * 戰鬥畫面用 `.battle-bg`（貼齊下緣＋各張不同的放大率，牆腳才對得到角色的腳底），
@@ -163,13 +171,15 @@ export function tierBgZoom(key: string): number {
  *（第一關差 27%，很明顯）。這正是當初抽出 `battleBgKey` 要防的事——鍵共用了、放大率沒共用
  *（稽核 2026-09-11 中-1）。
  *
- * 回傳行內樣式字串：`.screen-bg` 的閃爍動畫只動 `filter`，行內寫 `background-size` 不會被蓋掉。
+ * 回傳行內樣式字串：行內寫 `background-size` 不會被動畫蓋掉。門後背景的閃爍是 `::before` 的透明度、不動 filter，
+ * 所以地獄的亮度 filter 在門後也會生效。
  * 圖還沒生好（`artUrl` 回 `data:` 佔位）就回空字串，讓呼叫端自己決定退路。
  */
 export function battleBgStyle(key: string): string {
   const url = artUrl('bg', key);
   if (url.startsWith('data:')) return '';
-  return `background-image:url(${url});background-size:auto ${tierBgZoom(key)}%;background-position:center bottom`;
+  const lift = HELL_BG_LIFT[/^bg\/bg_hell_\d/.exec(key)?.[0] ?? ''];   // 地獄第二、三關三張變體共用一個係數
+  return `background-image:url(${url});background-size:auto ${tierBgZoom(key)}%;background-position:center bottom${lift ? `;filter:brightness(${lift})` : ''}`;
 }
 
 /**

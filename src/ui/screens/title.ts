@@ -36,7 +36,7 @@ registerScreen('title', (app, root) => {
     shareNote.classList.toggle('warn', share && hasSave());
   };
   seed.addEventListener('input', refreshShare);
-  // 難度選擇（2026-09-02）：五級；2026-09-03 起預設全開放（unlockedDifficulty 固定回 5），選到哪級就顯示哪級的最佳成績與這級多了什麼
+  // 難度選擇（2026-09-02）：原本五級（2026-10-21 起加上第 6 級地獄）；2026-09-03 起預設全開放（unlockedDifficulty 固定回最高級 `MAX_DIFFICULTY`），選到哪級就顯示哪級的最佳成績與這級多了什麼
   let level = selectedDifficulty();
   const unlocked = unlockedDifficulty();
   const bestLine = el('div', { class: 'title-best' });
@@ -76,6 +76,9 @@ registerScreen('title', (app, root) => {
     startBtn.setAttribute('disabled', 'disabled');
     startBtn.textContent = t('載入中…');
     void decodeRun(seed.value).then((res) => {
+      // 等的期間（地獄局要先下載地獄資料）玩家已經按了續玩、離開標題：這份結果作廢，不存也不開，免得蓋掉剛續玩的那一局（審查 2026-10-25）
+      // 退場中的那一層還在頁面上、只是拿掉了 `id="screen"`（`screenswap.ts`），所以看它還在不在目前的畫面裡，不能只看 isConnected
+      if (!startBtn.closest('#screen')) return;
       startBtn.removeAttribute('disabled');
       if (!res.ok) { shareNote.textContent = t('✗ {why}', { why: t(res.why) }); shareNote.classList.add('warn'); refreshShareLabel(); return; } // i18n-dynamic (src/engine/sharecode.ts:69,70,75,79,81)
       // 先存起來再開，這樣中途重整還能按「續玩」回到這個局面
@@ -152,7 +155,9 @@ registerScreen('title', (app, root) => {
         // 帶著續玩那一局身上的秘寶：套組那一區寫得出集到幾件（2026-09-23 第二批；沒有進行中的局就是 0）
         el('button', { class: 'btn small', onclick: () => showItemCompendium(loadRun()?.players[0]?.relics ?? []) }, t('🎒 秘寶與忍具圖鑑')),
         // 連線版還在做，按鈕先放這裡（這個網址本來就是實驗版，不會影響單機的那一份）
-        el('button', { class: 'btn small', onclick: () => app.show('lobby') }, t('🤝 兩個人一起玩'))),
+        el('button', { class: 'btn small', onclick: () => app.show('lobby') }, t('🤝 兩個人一起玩')),
+        // 回作品入口網站（2026-12-22）：帶著目前語言過去，那邊就直接是同一種語言
+        el('button', { class: 'btn small', onclick: () => { location.href = `https://qiuqiu-universe.pages.dev/?lang=${getLang()}`; } }, t('🐱 球球宇宙'))),
       diffText,
       bestLine,
       shareNote,

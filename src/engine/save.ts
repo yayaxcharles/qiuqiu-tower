@@ -1,9 +1,9 @@
-import { encounterById } from '../content/enemies';
+import { encounterById, isHellLoaded } from '../content/enemies';
 import { eventById } from '../content/events';
 import { potionById } from '../content/potions';
 import { HEROES, type Hero } from './hero';
 import { relicById } from '../content/relics';
-import { MAX_DIFFICULTY, clampDifficulty } from '../content/difficulty';
+import { MAX_DIFFICULTY, clampDifficulty, difficultyMods } from '../content/difficulty';
 import { cardById } from '../content/cards';
 import { blessingById } from '../content/blessings';
 import { isKeeperId } from '../content/keepers';
@@ -244,7 +244,12 @@ export function checkRun(input: Partial<RunState>): RunState | null {
     const offer = o && typeof o === 'object' && Array.isArray(o.offer) ? o.offer as unknown[] : null;
     const good = !!offer && offer.length === 4 && offer.every((id) => typeof id === 'string' && Object.hasOwn(blessingById, id))
       && (o!.took === undefined || (typeof o!.took === 'string' && offer.includes(o!.took)));
-    if (!good) delete p.bless;
+    if (!good) { delete p.bless; continue; }
+    // 地獄開局三選一攻擊牌：壞掉的只丟這一步（不補發也不重發）；挑的牌不在三張裡就當跳過
+    const atk = (b as { atk?: unknown }).atk;
+    const bb = p.bless!;
+    if (atk !== undefined && !(Array.isArray(atk) && atk.length > 0 && atk.length <= 3 && atk.every((id) => typeof id === 'string' && Object.hasOwn(cardById, id)))) { delete bb.atk; delete bb.atkTook; continue; }
+    if (bb.atkTook !== undefined && (typeof bb.atkTook !== 'string' || (bb.atkTook !== '' && !bb.atk?.includes(bb.atkTook)))) bb.atkTook = '';
   }
   // 地圖沒有節點陣列、或站在一個地圖上不存在的節點上，一樣當作不相容
   if (!usableMap(run.map, run.currentNode)) return null;
@@ -263,7 +268,9 @@ export function checkRun(input: Partial<RunState>): RunState | null {
   if (!run.stats || typeof run.stats !== 'object') return null;
   // 遭遇、事件、秘寶、忍具的 id 對不上（內容改名、拆併之後帶舊檔）也當不相容。原本只驗牌：
   // 遭遇 id 對不上要到開戰才丟「未知的遭遇」，例外從點擊事件冒出來，地圖點不動、沒任何訊息（全面體檢 2026-09-05 #4）
-  if (!run.map.nodes.every((n) => (!n.encounterId || encounterById[n.encounterId]) && (!n.eventId || eventById[n.eventId]))) return null;
+  // 地獄局的遭遇在另包（`ensureHell`），還沒載好時先不驗遭遇（否則讀得回的存檔、局面碼都被當壞檔）；載好之後由 `App.continueRun` 補驗（`encountersKnown`）
+  const hellPending = !isHellLoaded() && difficultyMods(typeof run.difficulty === 'number' ? run.difficulty : 1).hellMode;
+  if (!run.map.nodes.every((n) => (!n.encounterId || hellPending || encounterById[n.encounterId]) && (!n.eventId || eventById[n.eventId]))) return null;
   // 舊存檔沒有 flags：補一個空的就好，不必升版本
   if (!run.flags || typeof run.flags !== 'object') run.flags = {};
   // 舊存檔沒有 trail（足跡紀錄之前存的）：從現在站的格子開始記，之前走過的路照暗
@@ -294,6 +301,11 @@ export function checkRun(input: Partial<RunState>): RunState | null {
   const rs = run.rng as unknown as Record<string, unknown>;
   if (!['a', 'b', 'c', 'd'].every((k) => finiteNum(rs[k]))) return null;
   return run as RunState;
+}
+
+/** 地獄包載好之後補驗：地圖上的遭遇 id 都認得（`checkRun` 在地獄包沒載好時先略過這一項） */
+export function encountersKnown(run: RunState): boolean {
+  return run.map.nodes.every((n) => !n.encounterId || !!encounterById[n.encounterId]);
 }
 
 export function loadRun(): RunState | null {
@@ -338,7 +350,7 @@ export function loadBestFor(level: number): BestRecord | null {
   } catch { return null; }
 }
 /**
- * 解鎖到第幾級難度。2026-09-03 使用者拍板：五級預設全開，讓玩家自己選。
+ * 解鎖到第幾級難度。2026-09-03 使用者拍板：難度預設全開（當時五級，現在六級），讓玩家自己選。
  * 以前通關會寫一個「解鎖到第幾級」的鍵，全開之後那行的條件永遠不成立、從沒寫過，2026-09-23 拿掉（health H-7）。
  * 舊版寫過的那個鍵（`/difficulty-unlocked`）留在玩家瀏覽器裡也沒人讀，不必清。
  */

@@ -7,6 +7,7 @@ import { applyEffects } from './effects';
 import { addStatus, computeAttack, computeBlock, getStatus, removeStatus } from './statuses';
 import { DEBUFFS } from './types';
 import { learnedMove, learnsPlayerCards, SHADOW_DANGDANG } from './mimic';
+import { dissipateSummons, enrageOnAllyDeath, onHellFormChange, returnAllStolen, returnStolen, sealType, seeThroughAmount, stealCards } from './hell';
 import type { CardInstance, CombatState, EnemyCombat, EnemyEffect, EnemyMove, EnemyPhase, PlayerCombat, Unit, StatusName } from './types';
 
 /** 沉睡中的魔物頭上顯示的意圖。每次都是同一份物件，畫面比對「這一拍出的是哪一招」才穩 */
@@ -140,6 +141,7 @@ export function findEnemy(cs: CombatState, uid: number): EnemyCombat | undefined
 export function markCombatWon(cs: CombatState): void {
   if (aliveEnemies(cs).length !== 0 || cs.phase !== 'player') return;
   cs.phase = 'won';
+  returnAllStolen(cs);   // 地獄第二關：還活著或逃走的魔物身上若還有偷來的牌，收尾前一律還回去
   for (const p of cs.players) {
     p.qi = 0;
     p.nextAttackBonus = undefined;
@@ -362,7 +364,7 @@ export function damagePlayer(cs: CombatState, attacker: Unit, base: number,
       p.nextAttackBonus = undefined;
       p.energyGainBlockedThisPhase = undefined;
       // **每一位都倒下了**才算整場輸（規則四）。單機只有一位，跟以前同一件事
-      if (cs.players.every((x) => x.down)) cs.phase = 'lost';
+      if (cs.players.every((x) => x.down)) { cs.phase = 'lost'; returnAllStolen(cs); }
       else log(cs, '{who}倒下了，另一位還站著', { who: H(p) });
     }
   }
@@ -371,6 +373,15 @@ export function damagePlayer(cs: CombatState, attacker: Unit, base: number,
 
 function currentPhase(e: EnemyCombat): EnemyPhase | undefined {
   return enemyById[e.enemyId]?.phases?.[e.phase - 1];
+}
+/**
+ * 抄牌的招另外附帶的「亂」（魔源真身，`EnemyPhase.learnRider`）：照牠的回合數輪流接一組效果在後面，
+ * 意圖牌的說明就會多出偷牌、封牌或塞牌。沒設的形態原樣回傳（同一個物件，一般難度的鏡中影子完全不受影響）。
+ */
+function withLearnRider(e: EnemyCombat, m: EnemyMove): EnemyMove {
+  const rider = currentPhase(e)?.learnRider;
+  if (!rider || rider.length === 0) return m;
+  return { ...m, effects: [...m.effects, ...rider[e.turnCount % rider.length]!] };
 }
 function moveSet(e: EnemyCombat): { moves: EnemyMove[]; pattern: 'cycle' | 'random' } {
   const def = enemyById[e.enemyId]!;
@@ -414,7 +425,7 @@ function isSummon(m: EnemyMove): boolean { return m.effects.some((f) => f.kind =
  */
 function moveReady(cs: CombatState, e: EnemyCombat, m: EnemyMove): boolean {
   if (isSummon(m)) {
-    return e.lastSummonTurn === undefined || (e.turnCount + 1) - e.lastSummonTurn >= SUMMON_GAP;
+    return e.lastSummonTurn === undefined || (e.turnCount + 1) - e.lastSummonTurn >= (currentPhase(e)?.summonGap ?? SUMMON_GAP);
   }
   if (m.effects.some((f) => f.kind === 'escape')) {
     if (e.stolen <= 0 || e.stolenTurn === undefined) return false;   // 空手不跑
@@ -433,7 +444,7 @@ export function advanceMove(cs: CombatState, e: EnemyCombat): void {
     e.queuedMove = q;
   }
   // 照著學的（鏡中球球）每一動都從球球的牌組抽，抽不到才照表
-  if (learnsPlayerCards(e)) { const learned = learnedMove(cs, e); if (learned) { e.move = learned; return; } }
+  if (learnsPlayerCards(e)) { const learned = learnedMove(cs, e); if (learned) { e.move = withLearnRider(e, learned); return; } }
   const { moves, pattern } = moveSet(e);
   /**
    * 被冷卻擋掉的那一招**排進佇列，不是丟掉**（稽核 2026-09-10 中-1）。
@@ -481,6 +492,8 @@ function checkPhase(cs: CombatState, e: EnemyCombat): void {
   // 血條式（hpBar）的階段不走這裡——那種要等整條血歸零，在 damageEnemy 裡切換。
   if (!next || next.hpBelow === undefined || e.hp > next.hpBelow || e.dead) return;
   e.phase += 1;
+  returnStolen(cs, e);   // 地獄第二關：換形態＝偷的牌一次還回來
+  onHellFormChange(cs, e);   // 地獄關主：紫霧跟著新形態開或關（沒標形態機制的魔物什麼都不做）
   // 用 onEnterMove 時 moveIndex 設 -1：那招做完 advanceMove 會 +1，新階段從第一招開始（稽核 2026-09-04 L-5）
   e.moveIndex = next.onEnterMove ? -1 : 0;
   if (next.line) log(cs, '{e}：{line}', { e: E(e), line: { say: next.line } });
@@ -520,6 +533,7 @@ export function markPoisoner(t: EnemyCombat, name: StatusName, by: PlayerCombat 
 
 function killEnemy(cs: CombatState, e: EnemyCombat, by?: PlayerCombat): void {
   e.dead = true;
+  returnStolen(cs, e);   // 地獄第二關：被打倒（含自爆、中毒、反彈）就把偷來的牌還給原主
   // 同生共死組的成員倒下就開始倒數「重生中」；沒有同組概念的魔物、或同伴已經都不在的維持 0
   // （同伴都不在的不該再占召喚名額，稽核 2026-09-04 L-4）
   const reviving = willRevive(cs, e);
@@ -590,6 +604,10 @@ function killEnemy(cs: CombatState, e: EnemyCombat, by?: PlayerCombat): void {
     if (h.killStrength) addStatus(killer, '爪力', h.killStrength);
     if (h.killFish) killer.fishDelta += h.killFish;
   }
+  // 地獄第三關：還站著的同伴有「同伴倒下暴怒」的各加爪力。會爬回來的（同生共死）、逃走的不算真的倒下
+  // 地獄尾王魔源倒下：牠召來的藥蝠一併散去（不算倒下，所以放在暴怒之前；戰鬥才判得贏）
+  if (!reviving && e.enemyId === 'hell_source') dissipateSummons(cs, e);
+  if (!reviving && !e.escaped) enrageOnAllyDeath(cs, e);
   markCombatWon(cs);
 }
 
@@ -611,7 +629,9 @@ export function attackable(cs: CombatState, e: EnemyCombat): boolean {
 export function damageEnemy(cs: CombatState, e: EnemyCombat, base: number,
   opts: { ignoreBlock?: boolean; noStrength?: boolean; direct?: boolean; throughBlock?: boolean;
     /** 這一下是誰打的。擊倒獎勵與拿回被偷的錢要發給他；沒填就算第一位（單機只有一位） */
-    by?: PlayerCombat } = {}): { dealt: number; killed: boolean } {
+    by?: PlayerCombat;
+    /** 這一下是玩家打出的攻擊牌（地獄第三關的看穿只減這一種；`effects.ts` 的 `damageWithCardBonus` 才會標） */
+    seen?: boolean } = {}): { dealt: number; killed: boolean } {
   if (e.dead) return { dealt: 0, killed: false };
   // 蹲下調息中（血條式變身的過場）：無敵，什麼傷害都不吃
   if (e.invulnIn > 0) {
@@ -628,7 +648,7 @@ export function damageEnemy(cs: CombatState, e: EnemyCombat, base: number,
   let lose: number;
   let dmg = 0;   // 真的打進去的量；反彈要看它，0 傷不該被刺（直傷分支維持 0，直傷本來就不觸發反彈）
   if (opts.direct) {
-    lose = base;
+    lose = opts.seen ? seeThroughAmount(cs, 'attack', base) : base;
     // 反彈：直傷但先扣魔物的防禦（同上，兩邊規則一樣）
     if (opts.throughBlock) {
       const absorbed = Math.min(e.block, base); e.block -= absorbed; lose = base - absorbed;
@@ -640,6 +660,8 @@ export function damageEnemy(cs: CombatState, e: EnemyCombat, base: number,
     // 座位 1 打出去的每一下都吃座位 0 的爪力——自己堆的完全不算，同伴的倒是白送。
     // 沒帶 `by` 的只有中毒結算與反彈那種直傷，走不到這一行
     dmg = computeAttack(base, opts.by ?? cs.player, e, { noStrength: opts.noStrength });
+    // 地獄第三關的看穿：算完爪力與懶洋洋之後才減半（捨去、最少 1），接著才輪到飛行減半與防禦
+    if (opts.seen) dmg = seeThroughAmount(cs, 'attack', dmg);
     // 飛行：打得到的只有一半，**先減半再扣防禦**（燈蛾、月蛾后）。中毒那種直傷不吃這條
     if (getStatus(e, '飛行') > 0 && dmg > 0) { dmg = Math.floor(dmg / 2); log(cs, '{e}在天上，這一下只擦到一半', { e: E(e) }); }
     if (opts.ignoreBlock) lose = dmg;
@@ -690,6 +712,8 @@ export function damageEnemy(cs: CombatState, e: EnemyCombat, base: number,
     const next = enemyById[e.enemyId]?.phases?.[e.phase];
     if (next?.hpBar) {
       e.phase += 1;
+      returnStolen(cs, e);   // 地獄第二關：換血條＝偷的牌一次還回來
+      onHellFormChange(cs, e);   // 地獄關主（魔源）：紫霧跟著新形態開或關
       // 下一條血照這場的血量倍率放大（連線、難度），跟第一條血同一套（makeEnemy）。
       // 以前直接寫表上的數字：兩人連線時第一條是三倍、後兩條還是單人的量（2026-09-22 平衡量測發現，使用者拍板修）
       e.hp = Math.max(1, Math.round(next.hpBar * (cs.mods?.hpMul ?? 1)));
@@ -741,6 +765,7 @@ function splitEnemy(cs: CombatState, e: EnemyCombat, sp: { enemyId: string; n: n
   e.split = true;
   e.dead = true;
   e.escaped = true;
+  returnStolen(cs, e);   // 地獄第二關：本體消失，偷的牌還回去
   log(cs, '{e}裂開了', { e: E(e) });
   for (let i = 0; i < sp.n; i++) {
     if (aliveEnemies(cs).length >= 5) break;   // 畫面塞不下五個以上
@@ -1030,6 +1055,7 @@ export function runEnemyEffects(cs: CombatState, e: EnemyCombat, effects: EnemyE
             fresh.move = { intent: 'idle', label: '剛冒出來', effects: [{ kind: 'nothing' }] };
             fresh.moveIndex = -1;
           }
+          if (e.enemyId === 'hell_source') fresh.summonedBy = e.enemyId;   // 地獄尾王：牠倒下時召出來的跟著散去
           cs.enemies.push(fresh);
         }
         break;
@@ -1061,6 +1087,7 @@ export function runEnemyEffects(cs: CombatState, e: EnemyCombat, effects: EnemyE
       }
       case 'chargeNext': e.charged = true; break;
       case 'escape': e.dead = true; e.escaped = true; log(cs, '{e}帶著小魚乾逃走了', { e: E(e) });
+        returnStolen(cs, e);   // 地獄第二關：逃走帶不走偷來的牌
         markCombatWon(cs); break;
       case 'selfDestruct': {
         // 自爆（河豚精）：先打人（吃蜷縮、隱身照閃），然後自己倒下——這一下**算打倒**，戰利品照發
@@ -1081,6 +1108,8 @@ export function runEnemyEffects(cs: CombatState, e: EnemyCombat, effects: EnemyE
         break;
       }
       case 'giveCard': for (const t of targets) giveCards(cs, e, fx.cardId, fx.n, fx.to, t); break;   // 塞牌兩個人各吃一份
+      case 'stealCard': stealCards(cs, e, p, fx.n); break;   // 只偷這一招瞄準的那一位（`p`＝victim，跟偷小魚乾同一個判準）
+      case 'sealType': sealType(cs, e, fx.type); break;
       case 'nothing': break;
       default: { const _never: never = fx; void _never; break; }   // 漏接新的 EnemyEffect 種類會在型別檢查就爆
     }

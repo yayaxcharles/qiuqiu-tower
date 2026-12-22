@@ -179,7 +179,7 @@ img { -webkit-user-drag: none; }
 }
 .title-best { font-size: 20px; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
 .title-note { font-size: 14px; opacity: .75; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
-.title-credit { margin-top: 10px; font-size: 12px; letter-spacing: .04em; opacity: .6; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
+.title-credit { margin-top: 10px; font-size: 15px; letter-spacing: .04em; opacity: .6; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
 
 /* ===== 對白疊層 ===== */
 .dialogue-overlay { animation: fade-in .16s ease-out; }
@@ -391,6 +391,11 @@ img { -webkit-user-drag: none; }
   animation: toast-in .28s cubic-bezier(.2, .9, .3, 1.15);
 }
 .notice.out { opacity: 0; }
+/* 地獄包載入／失敗提示條：挪到右上那排按鈕底下，不壓到圖鑑按鈕；失敗那條帶「重新整理」按鈕所以要吃點擊 */
+.notice.hell-bar { top: 74px; display: flex; align-items: center; gap: 14px; }
+.notice.hell-bar-fail { pointer-events: auto; }
+.notice.hell-bar .btn { padding: 4px 16px; }
+
 .toast { animation: toast-in .28s cubic-bezier(.2, .9, .3, 1.15); }
 @keyframes toast-in {
   from { opacity: 0; transform: translate(-50%, -14px); }
