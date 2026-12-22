@@ -20,6 +20,7 @@ const outDir = join(root, 'dist');
 beforeAll(() => {
   mkdirSync(join(outDir, 'assets'), { recursive: true });
   copyFileSync(resolve('public/favicon.png'), join(outDir, 'favicon.png'));
+  copyFileSync(resolve('public/og.jpg'), join(outDir, 'og.jpg'));
   // 外掛需要清單存在才會動手（見檔頭第 2 條），內容跟這條測試無關，給個最小的空清單
   writeFileSync(join(outDir, 'assets/manifest.json'), JSON.stringify({
     cards: {}, sprites: {}, monsters: {}, icons: {}, bg: {}, review: [],
@@ -44,4 +45,9 @@ it('favicon.png 打包後檔名不變（index.html 的網址是寫死的，不�
   const published = readFileSync(join(outDir, 'favicon.png'));
   const source = readFileSync(resolve('public/favicon.png'));
   expect(published).toEqual(source);
+});
+
+it('分享預覽圖 og.jpg 打包後檔名不變，而且跟 index.html 寫的是同一個名字（2026-12-22）', () => {
+  expect(existsSync(join(outDir, 'og.jpg'))).toBe(true);
+  expect(readFileSync(resolve('index.html'), 'utf8')).toContain('%BASE_URL%og.jpg"');
 });
