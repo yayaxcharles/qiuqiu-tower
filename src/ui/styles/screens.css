@@ -1094,10 +1094,10 @@ html[lang="ja"] .scene-goods .shop-item:not(.card-item) .small { -webkit-line-cl
 .hud-diff { font-size: 13px; font-weight: bold; color: #ffd98a; border: 1px solid #ffd98a99; border-radius: 6px; padding: 1px 8px; white-space: nowrap; text-shadow: 0 1px 2px #000; }
 /* 標題畫面多了難度那排之後，作者資訊被擠到舞台外（使用者 2026-09-02：「我的名稱不見了？」）：
    說明與作者列釘在舞台底部，難度那排的間距收緊，整頁在 720 高裡放得下 */
-.title-note { position: absolute; left: 0; right: 0; bottom: 26px; margin: 0; }
+.title-note { position: absolute; left: 0; right: 0; bottom: 30px; margin: 0; font-size: 15px; }
 .title-credit { position: absolute; left: 0; right: 0; bottom: 7px; margin: 0; }
 .diff-picker { margin-top: 4px; }
-.diff-text { margin-top: 3px; font-size: 13px; }
+.diff-text { margin-top: 3px; font-size: 15px; }
 .title-best { font-size: 18px; }
 .title-screen { gap: 11px; }
 .title-cat-box .title-cat { height: 290px; }
@@ -1420,7 +1420,7 @@ html[lang="ja"] .scene-goods .shop-item:not(.card-item) .small { -webkit-line-cl
 :is(#stage, .screen-leaving)[data-screen="shop"] .scene-actions:has(> .btn:nth-child(4)) .btn { min-width: 0; padding-left: 14px; padding-right: 14px; font-size: 18px; }
 
 /* 首頁：貼進局面碼時的說明。會蓋掉自己進度的時候換成警告色，讓人按下去之前先看到 */
-.title-note.share-note { min-height: 18px; margin-top: 2px; }
+.title-note.share-note { bottom: 54px; }
 .title-note.share-note.warn { color: #ffd06a; font-weight: 700; }
 
 /* ===== 關主戰前的那扇門（見 screens/bossdoor.ts） ===== */

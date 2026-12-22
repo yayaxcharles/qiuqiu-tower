@@ -179,7 +179,7 @@ img { -webkit-user-drag: none; }
 }
 .title-best { font-size: 20px; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
 .title-note { font-size: 14px; opacity: .75; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
-.title-credit { margin-top: 10px; font-size: 12px; letter-spacing: .04em; opacity: .6; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
+.title-credit { margin-top: 10px; font-size: 15px; letter-spacing: .04em; opacity: .6; text-shadow: 0 1px 4px rgba(0, 0, 0, .9); }
 
 /* ===== 對白疊層 ===== */
 .dialogue-overlay { animation: fade-in .16s ease-out; }

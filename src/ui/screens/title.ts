@@ -155,7 +155,9 @@ registerScreen('title', (app, root) => {
         // 帶著續玩那一局身上的秘寶：套組那一區寫得出集到幾件（2026-09-23 第二批；沒有進行中的局就是 0）
         el('button', { class: 'btn small', onclick: () => showItemCompendium(loadRun()?.players[0]?.relics ?? []) }, t('🎒 秘寶與忍具圖鑑')),
         // 連線版還在做，按鈕先放這裡（這個網址本來就是實驗版，不會影響單機的那一份）
-        el('button', { class: 'btn small', onclick: () => app.show('lobby') }, t('🤝 兩個人一起玩'))),
+        el('button', { class: 'btn small', onclick: () => app.show('lobby') }, t('🤝 兩個人一起玩')),
+        // 回作品入口網站（2026-12-22）：帶著目前語言過去，那邊就直接是同一種語言
+        el('button', { class: 'btn small', onclick: () => { location.href = `https://qiuqiu-universe.pages.dev/?lang=${getLang()}`; } }, t('🐱 球球宇宙'))),
       diffText,
       bestLine,
       shareNote,
