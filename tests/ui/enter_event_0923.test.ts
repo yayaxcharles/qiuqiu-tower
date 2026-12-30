@@ -29,7 +29,8 @@ function deferred() {
 }
 
 interface Fake {
-  run: unknown; coop: { clearScreenHooks: (s: string) => void } | null; fightPending: boolean;
+  run: { players: { down: boolean }[] } | null; seat: number; fightPending: boolean;
+  coop: { clearScreenHooks: (s: string) => void; mateMoved: () => Promise<void> } | null;
   stage: { classList: { add: (c: string) => void; remove: (c: string) => void; has: (c: string) => boolean } };
   screen: { querySelector: (s: string) => { textContent: string } | null };
   show: ReturnType<typeof vi.fn>;
@@ -38,28 +39,30 @@ interface Fake {
 
 async function harness(load: Promise<unknown>, warm: Promise<void>) {
   const calls: string[] = [];
-  const body = method('  private enterEvent(eventId: string | undefined): void {');
+  const body = method('  private enterEvent(eventId: string | undefined): void {') + method('  private artOrMate(art: Promise<void>): Promise<void> {');
   expect(body, '畫面模組要在這一支裡等（`loadEventScreen` 換成可控的 Promise 才測得到）').toContain('loadEventScreen()');
-  const js = (await transformWithOxc(`class A { run: unknown = null; coop: unknown = null; fightPending = false; stage: unknown; screen: unknown; show: unknown; ${body} }\nreturn A;`, 'enter.ts')).code;
-  const A = new Function('warmEventArt', 'loadEventScreen', 'EVENT_SCREEN_WAIT_MS', 'window', 'i18nT', js)(
+  const js = (await transformWithOxc(`class A { run: unknown = null; seat = 0; coop: unknown = null; fightPending = false; stage: unknown; screen: unknown; show: unknown; ${body} }\nreturn A;`, 'enter.ts')).code;
+  const A = new Function('warmEventArt', 'loadEventScreen', 'EVENT_SCREEN_WAIT_MS', 'window', 'i18nT', 'me', js)(
     (_run: unknown, id: string) => { calls.push(`warm:${id}`); return warm; },
     () => { calls.push('load'); return load; },
     10_000,
     { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t) },
     (zh: string) => zh,
+    (run: { players: unknown[] }, seat: number) => run.players[seat],
   ) as new () => Fake;
   const app = new A();
   const cls = new Set<string>();
   const hint = { textContent: '選下一層要去哪' };
-  app.run = { id: 'run' };
-  app.coop = { clearScreenHooks: (s: string) => { calls.push(`clear:${s}`); } };
+  const moved = deferred();   // 同伴在這一格動了
+  app.run = { players: [{ down: false }] };
+  app.coop = { clearScreenHooks: (s: string) => { calls.push(`clear:${s}`); }, mateMoved: () => moved.promise };
   app.stage = { classList: { add: (c: string) => cls.add(c), remove: (c: string) => cls.delete(c), has: (c: string) => cls.has(c) } };
   app.screen = { querySelector: (s: string) => (s === '.map-hint' ? hint : null) };
   app.show = vi.fn((name: string) => { calls.push(`show:${name}`); });
-  return { app, calls, cls, hint };
+  return { app, calls, cls, hint, moved };
 }
 
-const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+const flush = async (): Promise<void> => { for (let i = 0; i < 9; i++) await Promise.resolve(); };
 
 describe('走進事件格：畫面模組與主圖都到了才換畫面', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -125,6 +128,32 @@ describe('走進事件格：畫面模組與主圖都到了才換畫面', () => {
     vi.advanceTimersByTime(1000);
     expect(fast.hint.textContent).toBe('選下一層要去哪');
     expect(fast.app.show).toHaveBeenCalledOnce();
+  });
+
+  it('我倒下：同伴還沒動就照樣等主圖；他一動就不等了，不然他走得快會把我丟在後面（使用者 2026-12-30）。站著的人照樣等', async () => {
+    for (const down of [true, false]) {
+      const load = deferred(); const warm = deferred();
+      const { app, moved } = await harness(load.promise, warm.promise);
+      app.run!.players[0]!.down = down;
+      app.enterEvent('toll');
+      load.resolve(); await flush();
+      expect(app.show, '同伴還沒動，主圖也還沒到').not.toHaveBeenCalled();
+      moved.resolve(); await flush();
+      expect(app.show, down ? '倒下的不等了' : '站著的照樣等').toHaveBeenCalledTimes(down ? 1 : 0);
+      warm.resolve(); await flush();
+      expect(app.show).toHaveBeenCalledExactlyOnceWith('event', { eventId: 'toll' });
+    }
+  });
+
+  it('我倒下、同伴動了，可是畫面模組還沒到：還是要等它（沒有它就沒有畫面可換）', async () => {
+    const load = deferred();
+    const { app, moved } = await harness(load.promise, new Promise(() => undefined));
+    app.run!.players[0]!.down = true;
+    app.enterEvent('toll');
+    moved.resolve(); await flush();
+    expect(app.show).not.toHaveBeenCalled();
+    load.resolve(); await flush();
+    expect(app.show).toHaveBeenCalledOnce();
   });
 
   it('單機（沒有連線會話）照樣走得通', async () => {

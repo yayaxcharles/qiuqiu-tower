@@ -188,6 +188,14 @@ function cardName(c: CardInstance, hero: string | undefined): string {
   return (d ? cardNameL(d, hero) : c.cardId) + (c.upgraded ? '＋' : '');
 }
 
+/**
+ * 倒下的人在結果頁停多久（毫秒）才自動往下走：照字數，一個字 90 毫秒（跟公告的 `noticeStayMs` 同一個讀法），
+ * 最短 3 秒、最長 10 秒。結果文字中位 65 字＝約 6 秒。
+ */
+export function resultStayMs(text: string): number {
+  return Math.min(10_000, Math.max(3_000, [...text].length * 90));
+}
+
 registerScreen('event', (app, root, props) => {
   root.append(screenBg(actVariantKey('bg/screen_event', app.run?.act ?? 1)));
   if (!app.run) { app.show('title'); return; }
@@ -292,6 +300,22 @@ registerScreen('event', (app, root, props) => {
   let purifyInfo: { resultText: string; gains: RunGain[]; gotShow: Showcase; noteLine: (extra?: string | readonly string[]) => string | null } | null = null;
   const iDown = !!coop && !!me(run, seat).down;   // 我倒下了：只能看，不能選
 
+  /*
+   * **倒下的人在結果頁停一下就自動往下走**（使用者 2026-12-30）。
+   *
+   * 其他頁（戰利品、紙箱、罐頭鋪、貓窩）同伴弄完就把倒下的人一起帶走，只有這一頁要他自己按「繼續」／「開打」。
+   * 他一直沒按的話：同伴走進下一格拿了東西，他這台還停在上一格，之後走進那一格的對帳就對不上，兩台退回上一次停在地圖的那一格；
+   * 同伴再多走一格，選路的票只收得下第一張（`record`），他從此停在地圖上沒東西可按——他是主機的話同伴也跟著卡住。
+   * 所以停到讀得完就替他按（想快一點照樣可以自己按）；同伴先走了（選好下一格、按了「開打」）就不停了，馬上跟上。
+   */
+  let stayTimer = 0;
+  function stayThenGo(text: string, go: () => void): void {
+    if (iDown) stayTimer = window.setTimeout(go, resultStayMs(text));
+  }
+  /** 已經離開這一頁了：還在等的結果圖到了也不要再畫（`whenResultArtReady`），那時候舞台的鎖是下一頁的 */
+  let left = false;
+  app.disposers.push(() => { left = true; window.clearTimeout(stayTimer); if (resolving) app.stage.classList.remove('fight-pending'); });
+
   /** 交換是大家一起做：站著的每一位都要有可交出的非起始秘寶。 */
   function exchangeBlockReason(choice: EventChoice): string {
     if (!choice.outcome.some((fx) => fx.kind === 'loseRelic')) return '';
@@ -391,6 +415,7 @@ registerScreen('event', (app, root, props) => {
     }, 400);
     void warmResultArt(run, ev.id, index, resultArtHero).then(() => {
       window.clearTimeout(slow);
+      if (left) return;
       resolving = false;
       app.stage.classList.remove('fight-pending');
       root.querySelector('.event-wait')?.remove();
@@ -416,6 +441,7 @@ registerScreen('event', (app, root, props) => {
         ? el('button', { class: 'btn', disabled: 'disabled' }, t('等同伴挑完…'))
         : el('button', { class: 'btn primary', onclick: () => app.backToMap() }, t('繼續')),
       gains, resultArt, show);
+    if (!waitingPicks.waiting) stayThenGo(resultText, () => app.backToMap());
     // 忍具帶滿收不下的（gains 裡標 missed）：結果畫好之後一支一支問要不要換掉舊的。
     // **問過的不再問**（`asked`）：`finish` 會被叫不只一次（連線結算、學牌結果），不記就每次都再彈一次
     const missed = gains.filter((g) => g.kind === '忍具' && g.missed && !g.asked);
@@ -730,10 +756,13 @@ registerScreen('event', (app, root, props) => {
     }
     // 打一場：戰鬥畫面會把獎金一路帶到戰後結算，這裡不存檔（節點還沒結束）
     const f = outcome.fight;
-    panel(resultText, noteLine(), el('button', { class: 'btn primary', onclick: () => {
+    const go = (): void => {
       if (app.run) app.run.pendingAfterFight = f.afterWin;   // 秘寶等獎勵打贏才發（使用者 2026-09-04）
       app.startFight(f.encounterId, false, f.bonusFish, f.bonusUpgrades ?? 0);
-    } }, t('開打')), gains, resultArt);
+    };
+    panel(resultText, noteLine(), el('button', { class: 'btn primary', onclick: go }, t('開打')), gains, resultArt);
+    stayThenGo(resultText, go);
+    if (iDown) coop?.onMateIn(go);   // 同伴先按了「開打」：當場跟進去，不讓他一個人在場上等
   }
 
   /**
@@ -821,6 +850,9 @@ registerScreen('event', (app, root, props) => {
         else if (!pickKindsOf(outcomes[seat]).length) showResult();
       };
       coop.onPick((kind) => {
+        // 我倒下、還在看結果，同伴已經選好下一格了：當場跟著走進去（不等下一拍，見 `CoopSession.replay`）。
+        // 要開打的那一種不跟：那張票是他打完才投的，我得先進去打完（見 `onMateIn`）
+        if (kind === 'map' && iDown && !fightOf) { app.backToMap(); coop.replay(); return; }
         if (kind === 'evpurify') {
           const all = onlyStanding(coop.picks('evpurify', run.players.length), alive);
           if (!allVoted(all, alive)) return;

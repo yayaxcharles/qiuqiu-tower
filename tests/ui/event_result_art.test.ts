@@ -116,7 +116,8 @@ function inner(start: string): string {
 async function harness(opts: { resultArt: boolean; warm: Promise<void> }) {
   const body = inner('  function whenResultArtReady(index: number, go: () => void): void {');
   // 2026-09-23 b2fin 起多讀一個閉包變數 `resultArtHero`（結果圖照誰挑），替身留空＝照原本
-  const js = (await transformWithOxc(`let resolving = false;\nlet resultArtHero;\n${body}\nreturn { whenResultArtReady, busy: () => resolving };`, 'wait.ts')).code;
+  // 2026-12-30 再多一個 `left`（已經離開這一頁，倒下的人等圖等到一半跟著同伴走了）
+  const js = (await transformWithOxc(`let resolving = false;\nlet left = false;\nlet resultArtHero;\n${body}\nreturn { whenResultArtReady, busy: () => resolving, leave: () => { left = true; } };`, 'wait.ts')).code;
   const cls = new Set<string>();
   const appended: { text: string; removed: boolean }[] = [];
   const box = { append: (n: { text: string; removed: boolean }) => { appended.push(n); } };
@@ -133,7 +134,7 @@ async function harness(opts: { resultArt: boolean; warm: Promise<void> }) {
     (...a: unknown[]) => { warmCalls.push(a); return opts.warm; },
     { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t) },
     (zh: string) => zh,
-  ) as { whenResultArtReady(i: number, go: () => void): void; busy(): boolean };
+  ) as { whenResultArtReady(i: number, go: () => void): void; busy(): boolean; leave(): void };
   return { api, app, cls, appended, warmCalls };
 }
 
@@ -191,6 +192,18 @@ describe('事件畫面：點了選項等結果圖', () => {
     release(); await flush();
     expect(go).not.toHaveBeenCalled();
     expect(h.cls.has('fight-pending')).toBe(false);
+  });
+
+  it('等的時候已經離開這一頁（倒下的人跟著同伴走了）：圖到了不畫，也不放掉下一頁的鎖', async () => {
+    let release!: () => void;
+    const h = await harness({ resultArt: true, warm: new Promise<void>((r) => { release = r; }) });
+    const go = vi.fn();
+    h.api.whenResultArtReady(0, go);
+    h.api.leave();
+    h.cls.add('fight-pending');   // 下一格是事件或戰鬥，也在等素材
+    release(); await flush();
+    expect(go).not.toHaveBeenCalled();
+    expect(h.cls.has('fight-pending')).toBe(true);
   });
 });
 
@@ -275,7 +288,7 @@ async function paintHarness(warm: Promise<void>) {
   const wait = inner('  function whenResultArtReady(index: number, go: () => void): void {');
   const a = EVENT.indexOf('  let heldPaint:');
   const hold = EVENT.slice(a, EVENT.indexOf('\n  }\n', EVENT.indexOf('  function holdPaintForResultArt(', a)) + 4);
-  const js = (await transformWithOxc(`let resolving = false;\nlet resultArtHero;\n${wait}\n${hold}\nreturn { paint, holdPaintForResultArt };`, 'paint.ts')).code;
+  const js = (await transformWithOxc(`let resolving = false;\nlet left = false;\nlet resultArtHero;\n${wait}\n${hold}\nreturn { paint, holdPaintForResultArt };`, 'paint.ts')).code;
   const run = { id: 'run' };
   const app = { run: run as unknown, stage: { classList: { add() {}, remove() {} } } };
   const ev = { id: 'toll', choices: [{ resultArt: 'toll_r0' }, { resultArt: undefined }] };

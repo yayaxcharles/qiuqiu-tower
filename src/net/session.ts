@@ -256,6 +256,10 @@ export class CoopSession {
    * 「替他收回合」的閒置計時從這一刻才起算；他還沒進場之前 `submit` 也不收替他收回合。
    */
   get mateHere(): boolean { return this.cs !== null && this.mateFight >= this.fight; }
+  /** 同伴進了我還沒進的那一場，就叫一次；掛上的當下他已經進去了也叫（2026-12-30）。換畫面會被清掉 */
+  onMateIn(fn: () => void): void { this.mateIn = fn; this.tellMateIn(); }
+  private mateIn: (() => void) | null = null;
+  private tellMateIn(): void { if (this.mateFight > this.fight) this.mateIn?.(); }
   /** 我進到這一場的時間（只拿來算同伴沒進場的長上限，不進鎖步） */
   private enteredAt = 0;
   /**
@@ -305,6 +309,7 @@ export class CoopSession {
     this.before = null;
     this.dropped = null;
     this.hinted = null;
+    this.mateIn = null;
     /*
      * `trouble` 也要清（稽核第三輪 中-4）。戰鬥畫面掛的那一支會 `render()`，
      * 而那支 `render()` 第一件事是把整頁清空——離開戰鬥之後如果對方斷線，
@@ -614,7 +619,12 @@ export class CoopSession {
   /** 每一種選擇上一次補跑時有幾票；票數沒變就不再補 */
   private readonly replayed = new Map<VoteKind, number>();
   private replayTimer: ReturnType<typeof setTimeout> | null = null;
-  private replay(): void {
+  /**
+   * 把先到的票補給現在這一頁。平常排在下一拍（見 `onPick`），等不得的可以當場叫（2026-12-30）：
+   * 倒下的人在事件結果頁收到同伴走地圖的票，回到地圖要馬上走進那一格（`event.ts`）。等下一拍的話，
+   * 分頁放在背景時計時器一秒才響一次，同伴在那一格開箱、買東西、睡覺會先套進來，走進格子的對帳就對不上。
+   */
+  replay(): void {
     this.replayTimer = null;
     // 每一輪都重新查：處理函式可能當場結算、清掉票，或換掉畫面
     for (const kind of [...this.ballots.keys()]) {
@@ -625,6 +635,14 @@ export class CoopSession {
       this.picked(kind);
     }
   }
+  /** 同伴在我這一格動了（投票、開箱、買東西）就好，已經動了的當場好：倒下的人等圖時用（`App.artOrMate`，2026-12-30） */
+  mateMoved(): Promise<void> {
+    return new Promise((r) => {
+      this.moved = r;
+      if (this.unhandledRun.length || [...this.ballots.values()].some((b) => b.size)) r();
+    });
+  }
+  private moved: (() => void) | null = null;
   /** 上一次換到的是哪個畫面：**換了畫面**才重新允許補跑（同一個畫面重畫不算，不然又是無限迴圈） */
   private lastScreen: string | undefined;
   private record(kind: VoteKind, seat: number, value: string): void {
@@ -633,6 +651,7 @@ export class CoopSession {
     b.set(seat, value);
     if (kind === 'map') this.mapEpoch += 1;
     this.picked?.(kind);
+    this.moved?.();
   }
   private picked: ((kind: VoteKind) => void) | null = null;
 
@@ -655,7 +674,7 @@ export class CoopSession {
     if (m.m === 'drop') { if (m.n >= this.sentReq) this.dropped?.(); return; }
     if (m.m === 'hint') { if (m.seat !== this.seat) this.hinted?.(m.seat, m.u); return; }   // 純提示，不碰狀態
     // 同伴進場了（可能比我早，那時我這邊的場次還沒跟上；記最大的就好）
-    if (m.m === 'here') { this.mateFight = Math.max(this.mateFight, m.f); return; }
+    if (m.m === 'here') { this.mateFight = Math.max(this.mateFight, m.f); this.tellMateIn(); return; }
     // 整局那一條不需要戰鬥狀態，所以要擺在 cs 的檢查之前（商店、打盹點本來就沒有 cs）
     if (this.handleRun(m)) return;
     // 走格子的對帳也一樣沒有 cs。存起來等自己也走到那一格再比（見 `syncRun`）
@@ -802,7 +821,7 @@ export class CoopSession {
   private ingestRun(sa: SequencedAction<RunAction>, broadcast = false): void {
     if (broadcast) this.send({ m: 'ract', seq: sa.seq, a: sa.a });
     const r = this.runQueue.receive(sa);
-    if (r.applied.length) { if (this.runApplied) this.runApplied(r.applied); else this.unhandledRun.push(...r.applied.map((a) => ({ e: this.mapEpoch, a }))); }
+    if (r.applied.length) { if (this.runApplied) this.runApplied(r.applied); else { this.unhandledRun.push(...r.applied.map((a) => ({ e: this.mapEpoch, a }))); this.moved?.(); } }
     if (r.failed) this.desync(`第 ${r.failed.seq} 號整局動作在這邊做不出來（${r.failed.a.t}）`);
   }
 

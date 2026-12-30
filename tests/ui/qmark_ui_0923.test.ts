@@ -105,7 +105,7 @@ describe('走進變了的格子（`app.ts` 的 `enterQmark`）', () => {
     expect(shops).toBeGreaterThan(0);
     expect(q.indexOf('this.coop?.attachShop(shops);')).toBeGreaterThan(shops);
     expect(q.indexOf('this.coop?.clearScreenHooks(target);')).toBeLessThan(q.indexOf('loadQmarkText()'));
-    expect(q).toContain('warmQmarkArt(run, variant)');
+    expect(q, '倒下的人等圖時，同伴一動就不等了（見 enter_event_0923.test.ts）').toContain('this.artOrMate(warmQmarkArt(run, variant))');
     expect(q).toContain("variant === '伏擊' ? [loadEventScreen()] : []");
     expect(q).toContain('if (this.run !== run) return;');
     expect(q.indexOf('playQmarkReveal(this.overlay, variant);')).toBeGreaterThan(q.indexOf("this.show('chest'"));
