@@ -635,6 +635,14 @@ export class CoopSession {
       this.picked(kind);
     }
   }
+  /** 同伴在我這一格動了（投票、開箱、買東西）就好，已經動了的當場好：倒下的人等圖時用（`App.artOrMate`，2026-12-30） */
+  mateMoved(): Promise<void> {
+    return new Promise((r) => {
+      this.moved = r;
+      if (this.unhandledRun.length || [...this.ballots.values()].some((b) => b.size)) r();
+    });
+  }
+  private moved: (() => void) | null = null;
   /** 上一次換到的是哪個畫面：**換了畫面**才重新允許補跑（同一個畫面重畫不算，不然又是無限迴圈） */
   private lastScreen: string | undefined;
   private record(kind: VoteKind, seat: number, value: string): void {
@@ -643,6 +651,7 @@ export class CoopSession {
     b.set(seat, value);
     if (kind === 'map') this.mapEpoch += 1;
     this.picked?.(kind);
+    this.moved?.();
   }
   private picked: ((kind: VoteKind) => void) | null = null;
 
@@ -812,7 +821,7 @@ export class CoopSession {
   private ingestRun(sa: SequencedAction<RunAction>, broadcast = false): void {
     if (broadcast) this.send({ m: 'ract', seq: sa.seq, a: sa.a });
     const r = this.runQueue.receive(sa);
-    if (r.applied.length) { if (this.runApplied) this.runApplied(r.applied); else this.unhandledRun.push(...r.applied.map((a) => ({ e: this.mapEpoch, a }))); }
+    if (r.applied.length) { if (this.runApplied) this.runApplied(r.applied); else { this.unhandledRun.push(...r.applied.map((a) => ({ e: this.mapEpoch, a }))); this.moved?.(); } }
     if (r.failed) this.desync(`第 ${r.failed.seq} 號整局動作在這邊做不出來（${r.failed.a.t}）`);
   }
 

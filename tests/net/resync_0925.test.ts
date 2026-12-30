@@ -77,6 +77,16 @@ describe('對不上時：主機的存檔點傳過去，兩台一起回到地圖'
     expect(t.host.s.stopped || t.guest.s.stopped).toBe(false);
   });
 
+  it('重新同步之後場次從頭數：等「同伴進場」的那一支不會被上一輪叫到，下一場照常叫', () => {
+    const t = table();
+    diverge(t);
+    const go = vi.fn();
+    t.host.s.onMateIn(go);
+    expect(go).not.toHaveBeenCalled();
+    t.guest.s.attach(twoPlayerCombat('fight2'));
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
   it('重新同步之後照樣玩得下去：新的一場，主機出一張牌兩邊都套上', () => {
     const t = table();
     diverge(t);

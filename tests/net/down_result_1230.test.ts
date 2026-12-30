@@ -96,34 +96,37 @@ describe('結果頁：倒下的人停一下就自動往下走', () => {
   });
 });
 
-/** 兩台真的會話：主機倒下、停在事件結果頁；同伴一個人往前走 */
-function twoSeats(follow: '當場' | '下一拍' | '不跟') {
+/** 兩台真的會話：`down` 號座位倒下（0＝主機、1＝加入方）、停在事件結果頁；同伴一個人往前走 */
+function twoSeats(follow: '當場' | '下一拍' | '不跟', down = 0) {
   const a = newCoopRun('down-result', 1, 'ninja', 'feifei');
   const b = newCoopRun('down-result', 1, 'ninja', 'feifei');
-  for (const r of [a, b]) { r.players[0]!.down = true; r.players[0]!.hp = 0; }
+  for (const r of [a, b]) { r.players[down]!.down = true; r.players[down]!.hp = 0; }
   const link = new LoopbackPair();
   const bad: string[] = [];
   const host = new CoopSession(link.a, { isHost: true, seat: 0, onDesync: (w) => bad.push(w) });
   const guest = new CoopSession(link.b, { isHost: false, seat: 1, onDesync: (w) => bad.push(w) });
   host.useRun(a); guest.useRun(b);
+  const [me, mine, mate, his] = down === 0 ? [host, a, guest, b] : [guest, b, host, a];   // 我＝倒下的那一台
   /** 走進一格：跟 `enterNode` 一樣先換到那一格再對帳 */
   const walk = (s: CoopSession, run: RunState, to: string): void => { run.trail.push(to); s.syncRun(run, to); };
   const map = (s: CoopSession, run: RunState) => (kind: string): void => {
     if (kind !== 'map') return;
-    const to = s.picks('map', 2)[1]!;
+    const to = s.picks('map', 2)[1 - down]!;
     s.clearPicks('map');
     walk(s, run, to);
   };
-  host.clearScreenHooks('event');
-  host.onPick((kind) => {                       // 結果頁
+  me.clearScreenHooks('event');
+  me.onPick((kind) => {                       // 結果頁
     if (kind !== 'map' || follow === '不跟') return;
-    host.clearScreenHooks('map');
-    host.onPick(map(host, a));                  // 回到地圖
-    if (follow === '當場') host.replay();
+    me.clearScreenHooks('map');
+    me.onPick(map(me, mine));                 // 回到地圖
+    if (follow === '當場') me.replay();
   });
-  const partner = (to: string): void => { guest.clearScreenHooks('map'); guest.onPick(map(guest, b)); guest.pick('map', to); };
-  const press = (): void => { host.clearScreenHooks('map'); host.onPick(map(host, a)); };   // 倒下的人自己按「繼續」
-  return { a, b, host, guest, bad, partner, press };
+  const partner = (to: string): void => { mate.clearScreenHooks('map'); mate.onPick(map(mate, his)); mate.pick('map', to); };
+  const press = (): void => { me.clearScreenHooks('map'); me.onPick(map(me, mine)); };   // 倒下的人自己按「繼續」
+  /** 同伴在那一格拿到一件秘寶 */
+  const take = (): boolean => mate.submitRun({ t: 'relic', seat: 1 - down, id: RELIC });
+  return { a, b, host, guest, me, mate, bad, partner, press, take };
 }
 const RELIC = 'tuna_can';
 
@@ -131,20 +134,21 @@ describe('兩台：倒下的人還在看結果，同伴已經走進下一格拿�
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('當場跟上：同伴拿的東西套在同一格，兩台一樣，走兩格也跟得上', () => {
-    const { a, b, guest, bad, partner } = twoSeats('當場');
+  it.each([['主機', 0], ['加入方', 1]])('當場跟上（倒下的是%s）：同伴拿的東西套在同一格，兩台一樣', (_who, down) => {
+    const { a, b, bad, partner, take } = twoSeats('當場', down);
     partner('n1');
-    expect(guest.submitRun({ t: 'relic', seat: 1, id: RELIC })).toBe(true);
+    expect(take()).toBe(true);
     vi.runAllTimers();
     expect(bad).toEqual([]);
     expect(runFingerprint(a)).toBe(runFingerprint(b));
-    expect(a.trail).toEqual(b.trail);
+    expect(a.trail).toEqual(['n1']);
+    expect(b.trail).toEqual(['n1']);
   });
 
-  it('反例：等下一拍才跟，同伴的東西先到，走進那一格就對不上', () => {
-    const { guest, bad, partner } = twoSeats('下一拍');
+  it.each([['主機', 0], ['加入方', 1]])('反例（倒下的是%s）：等下一拍才跟，同伴的東西先到，走進那一格就對不上', (_who, down) => {
+    const { bad, partner, take } = twoSeats('下一拍', down);
     partner('n1');
-    guest.submitRun({ t: 'relic', seat: 1, id: RELIC });
+    take();
     vi.runAllTimers();
     expect(bad.length).toBeGreaterThan(0);
   });
@@ -152,7 +156,7 @@ describe('兩台：倒下的人還在看結果，同伴已經走進下一格拿�
   it('反例：原本的做法（不跟、等他自己按「繼續」）也對不上；同伴走兩格，第二張票不見了', () => {
     const one = twoSeats('不跟');
     one.partner('n1');
-    one.guest.submitRun({ t: 'relic', seat: 1, id: RELIC });
+    one.take();
     one.press();
     vi.runAllTimers();
     expect(one.bad.length).toBeGreaterThan(0);
@@ -182,6 +186,37 @@ describe('兩台：倒下的人還在看結果，同伴已經走進下一格拿�
     guest.attach(null);
     guest.attach(beginCombat(b, 'rats2'));
     expect(go, '換頁就拆掉了').toHaveBeenCalledTimes(2);
+  });
+
+  it('倒下的人等圖時：同伴投票、拿東西都算動了，已經動了的當場好；走格子與進場的通知不算', async () => {
+    const wait = (s: CoopSession): (() => boolean) => { let ok = false; void s.mateMoved().then(() => { ok = true; }); return () => ok; };
+    const flush = async (): Promise<void> => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+    for (const move of ['票', '東西'] as const) {
+      const { me, mate, b, take } = twoSeats('不跟');
+      me.clearScreenHooks('event');
+      const waiting = wait(me);
+      mate.syncRun(b, 'n1');
+      mate.attach(beginCombat(b, 'rats2'));
+      await flush();
+      expect(waiting()).toBe(false);
+      if (move === '票') mate.pick('event', '1'); else take();
+      await flush();
+      expect(waiting(), move).toBe(true);
+      const late = wait(me);                    // 他先動了、我才開始等
+      await flush();
+      expect(late(), move).toBe(true);
+    }
+  });
+
+  it('反例：一直等圖的話，他在下一個事件投的票會被當成重複丟掉，我就永遠停在那一格', () => {
+    const { me, mate } = twoSeats('不跟');
+    me.clearScreenHooks('event');               // 走進第一個事件，圖還沒到
+    mate.pick('event', '1'); mate.clearPicks('event');
+    mate.pick('map', 'n2'); mate.clearPicks('map');
+    mate.pick('event', '0');                    // 他已經在第二個事件投票了
+    expect(me.picks('event', 2)[1]).toBe('1');
+    me.clearPicks('event');                     // 圖到了，做完第一個事件
+    expect(me.picks('event', 2)[1], '第二張票不見了').toBeNull();
   });
 
   it('布置沒寫錯：那件秘寶真的拿得到', () => {

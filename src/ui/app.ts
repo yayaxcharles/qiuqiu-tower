@@ -677,13 +677,21 @@ export class App {
       if (hint) hint.textContent = i18nT('正在準備事件……');
     }, 400);
     const screenReady = Promise.race([loadEventScreen(), new Promise<void>((r) => window.setTimeout(r, EVENT_SCREEN_WAIT_MS))]);
-    void Promise.allSettled([screenReady, warmEventArt(run, eventId)]).then(() => {
+    void Promise.allSettled([screenReady, this.artOrMate(warmEventArt(run, eventId))]).then(() => {
       window.clearTimeout(slow);
       if (this.run !== run) return;   // 等的時候這一局已經丟了（連線斷了回標題，`leaveCoop` 已經解開鎖）
       this.fightPending = false;
       this.stage.classList.remove('fight-pending');
       this.show('event', { eventId });
     });
+  }
+
+  /**
+   * 走進問號格要等的圖。**我倒下時，同伴在這一格一動就不等了**（2026-12-30）：他一個人就能做完這一格往前走，
+   * 我這台圖載得慢、還停在地圖上的話，他在下一個事件投的票會被當成重複丟掉（`record`），我就永遠停在那一格。
+   */
+  private artOrMate(art: Promise<void>): Promise<void> {
+    return this.coop && this.run && me(this.run, this.seat).down ? Promise.race([art, this.coop.mateMoved()]) : art;
   }
 
   /**
@@ -711,7 +719,7 @@ export class App {
     }, 400);
     const needs: Promise<unknown>[] = [loadQmarkText(), ...(variant === '伏擊' ? [loadEventScreen()] : [])];
     const ready = Promise.race([Promise.allSettled(needs), new Promise<void>((r) => window.setTimeout(r, EVENT_SCREEN_WAIT_MS))]);
-    void Promise.allSettled([ready, warmQmarkArt(run, variant)]).then(() => {
+    void Promise.allSettled([ready, this.artOrMate(warmQmarkArt(run, variant))]).then(() => {
       window.clearTimeout(slow);
       if (this.run !== run) return;   // 等的時候這一局已經丟了（連線斷了回標題）
       this.fightPending = false;
